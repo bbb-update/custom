@@ -1,11 +1,11 @@
 // ==UserScript==
 // @name         X - Custom Extras
 // @namespace    x-custom-extras.personal
-// @version      1.5.5
+// @version      1.5.6
 // @description  Personal X extras, direct post buttons, and profile cleanup
 // @match        https://x.com/*
 // @match        https://twitter.com/*
-// @run-at       document-idle
+// @run-at       document-start
 // @grant        unsafeWindow
 // @grant        GM_getValue
 // @grant        GM_setValue
@@ -97,6 +97,216 @@
     let settings = loadSettings();
     let mediaThumbnailDetailKeyDown = false;
     let mutedUserFeature = null;
+    let reactionFollowerFilterStatusId = '';
+    const reactionFollowerHidden = new Map();
+    const reactionFollowerNamesByList = new Map();
+
+    function isNewXUi() {
+        const main = document.querySelector('main');
+        return Boolean(main && (
+            main.classList.contains('max-w-[602px]') ||
+            main.querySelector(
+                '[data-navigation-stop], [data-engagement-action], ' +
+                '[data-pinned-timeline], [data-slot="xds-button"]'
+            )
+        ));
+    }
+
+    function getNewUiStatusContainer(article) {
+        return article.closest(
+            '[role="link"][data-href*="/status/"]'
+        ) || article.parentElement;
+    }
+
+    function applyNewXUiCompatibility() {
+        const main = document.querySelector('main');
+        if (!isNewXUi() || !main) return false;
+
+        document.documentElement.classList.add('x-new-ui-compat');
+        main.setAttribute('data-testid', 'primaryColumn');
+
+        for (const article of main.querySelectorAll('article')) {
+            article.setAttribute('data-testid', 'tweet');
+
+            const cell = getNewUiStatusContainer(article);
+            if (cell) cell.setAttribute('data-testid', 'cellInnerDiv');
+
+            const avatarLink = Array.from(article.querySelectorAll(
+                'a[href] img[alt^="@"]'
+            )).map(img => img.closest('a')).find(link =>
+                link && !link.closest('[data-slot="embedded-tweet-frame"]')
+            );
+            if (avatarLink) {
+                avatarLink.setAttribute('data-testid', 'Tweet-User-Avatar');
+                const username = String(
+                    avatarLink.querySelector('img[alt^="@"]')
+                        ?.getAttribute('alt') || ''
+                ).replace(/^@/, '');
+                if (username) {
+                    avatarLink.setAttribute(
+                        'data-testid',
+                        'UserAvatar-Container-' + username
+                    );
+                }
+            }
+
+            const nameGroup = Array.from(article.querySelectorAll(
+                '.x-middot-group'
+            )).find(node =>
+                !node.closest('[data-slot="embedded-tweet-frame"]')
+            );
+            if (nameGroup) nameGroup.setAttribute('data-testid', 'User-Name');
+
+            const tweetText = Array.from(article.querySelectorAll(
+                '.whitespace-pre-wrap.wrap-break-word'
+            )).find(node =>
+                !node.closest('[data-slot="embedded-tweet-frame"]')
+            );
+            if (tweetText) tweetText.setAttribute('data-testid', 'tweetText');
+
+            const moreButton = Array.from(article.querySelectorAll(
+                'button[aria-haspopup="menu"]'
+            )).find(button =>
+                button.getAttribute('data-engagement-action') !== 'retweet' &&
+                (button.querySelector('use[href="#icon-more-dots-hor"]') ||
+                    /more|もっと|더 보기|更多/i.test(
+                        button.getAttribute('aria-label') || ''
+                    ))
+            );
+            if (moreButton) moreButton.setAttribute('data-testid', 'caret');
+
+            for (const action of article.querySelectorAll(
+                '[data-engagement-action]'
+            )) {
+                const type = action.getAttribute('data-engagement-action');
+                const control = action.matches('button, a')
+                    ? action
+                    : action.querySelector('button, a');
+                if (!control || ![
+                    'reply', 'retweet', 'like', 'bookmark', 'share'
+                ].includes(type)) continue;
+                const pressed = control.getAttribute('aria-pressed') === 'true';
+                control.setAttribute(
+                    'data-testid',
+                    pressed && type === 'retweet' ? 'unretweet' :
+                        pressed && type === 'like' ? 'unlike' : type
+                );
+                const count = control.querySelector('.x-animated-count-visual');
+                if (count) {
+                    count.setAttribute(
+                        'data-testid', 'app-text-transition-container'
+                    );
+                }
+            }
+        }
+
+        for (const icon of document.querySelectorAll(
+            'svg[data-icon="icon-verified"]'
+        )) {
+            icon.setAttribute('data-testid', 'icon-verified');
+        }
+
+        const nav = document.querySelector('nav');
+        if (nav) {
+            const profileLink = Array.from(nav.querySelectorAll('a[href]'))
+                .find(link => {
+                    const match = String(link.getAttribute('href') || '')
+                        .match(/^\/([A-Za-z0-9_]{1,15})\/?$/);
+                    return Boolean(match) && !new Set([
+                        'home', 'explore', 'notifications', 'messages',
+                        'compose', 'search', 'settings', 'bookmarks',
+                        'jobs', 'communities', 'i'
+                    ]).has(match[1].toLowerCase());
+                });
+            if (profileLink) {
+                profileLink.setAttribute(
+                    'data-testid', 'AppTabBar_Profile_Link'
+                );
+            }
+        }
+
+        return true;
+    }
+
+    function scanNewUiReactionCounts(root) {
+        const stack = [root];
+        const visited = new WeakSet();
+        let checked = 0;
+
+        while (stack.length && checked < 60000) {
+            const value = stack.pop();
+            if (!value || typeof value !== 'object' || visited.has(value)) {
+                continue;
+            }
+            visited.add(value);
+            checked++;
+
+            try {
+                const legacy = value.legacy || value;
+                const statusId = String(
+                    value.rest_id || legacy.id_str || ''
+                );
+                if (statusId && /^\d+$/.test(statusId)) {
+                    rememberReactionCounts(statusId, value);
+                    rememberReactionCounts(statusId, legacy);
+                }
+            } catch (e) {}
+
+            if (Array.isArray(value)) {
+                for (const child of value) stack.push(child);
+            } else {
+                for (const child of Object.values(value)) {
+                    if (child && typeof child === 'object') stack.push(child);
+                }
+            }
+        }
+    }
+
+    const pageWindow = typeof unsafeWindow === 'object'
+        ? unsafeWindow
+        : window;
+
+    if (typeof pageWindow.fetch === 'function') {
+        const originalFetch = pageWindow.fetch;
+        pageWindow.fetch = async function (...args) {
+            const response = await originalFetch.apply(this, args);
+            const url = typeof args[0] === 'string'
+                ? args[0]
+                : args[0]?.url || '';
+            if (String(url).includes('/graphql/')) {
+                response.clone().json().then(function (json) {
+                    scanNewUiReactionCounts(json);
+                    scheduleScan();
+                }).catch(function () {});
+            }
+            return response;
+        };
+    }
+
+    if (pageWindow.XMLHttpRequest) {
+        const originalOpen = pageWindow.XMLHttpRequest.prototype.open;
+        const originalSend = pageWindow.XMLHttpRequest.prototype.send;
+        pageWindow.XMLHttpRequest.prototype.open = function (
+            method, url, ...rest
+        ) {
+            this.__xExtrasUrl = String(url || '');
+            return originalOpen.call(this, method, url, ...rest);
+        };
+        pageWindow.XMLHttpRequest.prototype.send = function (...args) {
+            if (this.__xExtrasUrl.includes('/graphql/')) {
+                this.addEventListener('load', function () {
+                    try {
+                        const json = this.responseType === 'json'
+                            ? this.response
+                            : JSON.parse(this.responseText || this.response);
+                        scanNewUiReactionCounts(json);
+                        scheduleScan();
+                    } catch (e) {}
+                });
+            }
+            return originalSend.apply(this, args);
+        };
+    }
 
     function isMobileMode() {
         return /Android|Mobi|iPhone|iPad|iPod/i.test(
@@ -152,14 +362,51 @@
     const quoteCountCache = new WeakMap();
     const likeCountCache = new WeakMap();
     const reactionCountsByStatusId = new Map();
+    const reactionCountSessionPrefix =
+        'x-custom-extras.reaction-counts.';
     const reactionCountPageChecks = new Map();
     const extraHidden = new Map();
+    const dmRecommendationHidden = new Map();
+    const dmShadowStyles = new Map();
+    const dmShadowObservers = new Map();
     const mobileStatusFollowHidden = new Map();
     const followerHidden = new Map();
     const originalLikeMetricTexts = new Map();
     const originalPostLikeTexts = new Map();
     const viewerReplyHidden = new Map();
     const reactionCountHidden = new Map();
+    let pendingRetweetMenuPost = null;
+
+    function readReactionCountsFromSession(statusId) {
+        try {
+            const value = JSON.parse(sessionStorage.getItem(
+                reactionCountSessionPrefix + statusId
+            ) || 'null');
+            if (!value || Date.now() - value.checkedAt > 21600000) {
+                return null;
+            }
+            if (
+                !Number.isFinite(value.quotes) &&
+                !Number.isFinite(value.reposts) &&
+                !Number.isFinite(value.likes)
+            ) {
+                return null;
+            }
+            return value;
+        } catch (e) {
+            return null;
+        }
+    }
+
+    function writeReactionCountsToSession(statusId, counts) {
+        if (!statusId || !counts) return;
+        try {
+            sessionStorage.setItem(
+                reactionCountSessionPrefix + statusId,
+                JSON.stringify(counts)
+            );
+        } catch (e) {}
+    }
 
     const reactionCountStyle = document.createElement('style');
     reactionCountStyle.textContent =
@@ -177,6 +424,56 @@
         'align-items:flex-start!important;}';
     (document.head || document.documentElement)
         .appendChild(reactionCountStyle);
+
+    const newUiCleanupStyle = document.createElement('style');
+    newUiCleanupStyle.textContent = `
+        html.x-new-ui-compat.x-custom-hide-extras aside {
+            display: none !important;
+        }
+        html.x-new-ui-compat.x-custom-hide-extras
+        a[href^="/i/premium_sign_up"] {
+            display: none !important;
+        }
+        html.x-new-ui-compat.x-custom-hide-extras
+        [data-icon="icon-logo-grok"] {
+            display: none !important;
+        }
+        html.x-custom-hide-extras
+        #x-chat-conversation-list
+        li:has([data-testid^="dm-cold-inbox-suggestion-"]) {
+            display: none !important;
+        }
+        html.x-custom-hide-extras
+        #x-chat-conversation-list
+        li:has(h2):has(+ li [data-testid^="dm-cold-inbox-suggestion-"]) {
+            display: none !important;
+        }
+    `;
+    (document.head || document.documentElement)
+        .appendChild(newUiCleanupStyle);
+
+    const dmRecommendationStyle = document.createElement('style');
+    dmRecommendationStyle.textContent = `
+        #x-chat-conversation-list
+        li.x-custom-dm-suggestion-row,
+        #x-chat-conversation-list
+        li.x-custom-dm-suggestion-heading,
+        #x-chat-conversation-list
+        [data-testid^="dm-cold-inbox-suggestion-"] {
+            display: none !important;
+        }
+        #x-chat-conversation-list
+        li:has([data-testid^="dm-cold-inbox-suggestion-"]) {
+            display: none !important;
+        }
+        #x-chat-conversation-list
+        li:has(h2):has(+ li [data-testid^="dm-cold-inbox-suggestion-"]) {
+            display: none !important;
+        }
+    `;
+    dmRecommendationStyle.disabled = true;
+    (document.head || document.documentElement)
+        .appendChild(dmRecommendationStyle);
 
     function rememberAndHide(element, store) {
         if (!element) return;
@@ -198,6 +495,148 @@
             }
         }
         store.clear();
+    }
+
+    function applyDmRecommendationVisibility() {
+        const shouldHide = isEnabled(settings.hideExtras) &&
+            location.pathname.startsWith('/i/chat');
+        dmRecommendationStyle.disabled = !shouldHide;
+
+        const searchRoots = [document];
+        const seenRoots = new Set(searchRoots);
+        for (let rootIndex = 0; rootIndex < searchRoots.length; rootIndex++) {
+            const root = searchRoots[rootIndex];
+            let elements = [];
+            try {
+                elements = root.querySelectorAll('*');
+            } catch (error) {
+                continue;
+            }
+            for (const element of elements) {
+                if (element.shadowRoot && !seenRoots.has(element.shadowRoot)) {
+                    seenRoots.add(element.shadowRoot);
+                    searchRoots.push(element.shadowRoot);
+                }
+            }
+        }
+
+        if (!shouldHide) {
+            for (const root of searchRoots) {
+                for (const element of root.querySelectorAll(
+                    '.x-custom-dm-suggestion-row, ' +
+                    '.x-custom-dm-suggestion-heading'
+                )) {
+                    element.classList.remove(
+                        'x-custom-dm-suggestion-row',
+                        'x-custom-dm-suggestion-heading'
+                    );
+                }
+            }
+            for (const style of dmShadowStyles.values()) {
+                style.disabled = true;
+            }
+            restoreHidden(dmRecommendationHidden);
+            return;
+        }
+
+        for (const [root, style] of dmShadowStyles) {
+            if (!root.host || !root.host.isConnected) {
+                style.remove();
+                dmShadowStyles.delete(root);
+                const observer = dmShadowObservers.get(root);
+                if (observer) observer.disconnect();
+                dmShadowObservers.delete(root);
+            } else {
+                style.disabled = false;
+            }
+        }
+
+        for (const element of Array.from(dmRecommendationHidden.keys())) {
+            if (!element.isConnected) dmRecommendationHidden.delete(element);
+        }
+
+        const suggestionSelector =
+            '[data-testid^="dm-cold-inbox-suggestion-"]';
+        for (const root of searchRoots) {
+            if (root instanceof ShadowRoot && !dmShadowStyles.has(root)) {
+                const style = document.createElement('style');
+                style.textContent = `
+                    li.x-custom-dm-suggestion-row,
+                    li.x-custom-dm-suggestion-heading,
+                    [data-testid^="dm-cold-inbox-suggestion-"] {
+                        display: none !important;
+                    }
+                `;
+                root.appendChild(style);
+                dmShadowStyles.set(root, style);
+
+                const observer = new MutationObserver(function () {
+                    scheduleScan();
+                });
+                observer.observe(root, {
+                    childList: true,
+                    subtree: true
+                });
+                dmShadowObservers.set(root, observer);
+            }
+
+            const list = root.querySelector('#x-chat-conversation-list');
+            if (!list) continue;
+
+            const rows = Array.from(list.querySelectorAll(suggestionSelector))
+                .map(function (suggestion) {
+                    return suggestion.closest('li') || suggestion;
+                });
+
+            for (const row of rows) {
+                row.classList.add('x-custom-dm-suggestion-row');
+                if (root === document) {
+                    rememberAndHide(row, dmRecommendationHidden);
+                }
+            }
+
+            for (const row of rows) {
+                let headingRow = row.previousElementSibling;
+                while (
+                    headingRow &&
+                    headingRow.classList.contains(
+                        'x-custom-dm-suggestion-row'
+                    )
+                ) {
+                    headingRow = headingRow.previousElementSibling;
+                }
+                if (headingRow && headingRow.querySelector('h2')) {
+                    headingRow.classList.add(
+                        'x-custom-dm-suggestion-heading'
+                    );
+                    if (root === document) {
+                        rememberAndHide(
+                            headingRow,
+                            dmRecommendationHidden
+                        );
+                    }
+                }
+            }
+
+            for (const headingRow of list.querySelectorAll('li')) {
+                if (!headingRow.querySelector('h2')) continue;
+                const nextRow = headingRow.nextElementSibling;
+                if (
+                    nextRow &&
+                    nextRow.querySelector(suggestionSelector)
+                ) {
+                    headingRow.classList.add(
+                        'x-custom-dm-suggestion-heading'
+                    );
+                    if (root === document) {
+                        rememberAndHide(
+                            headingRow,
+                            dmRecommendationHidden
+                        );
+                    }
+                }
+            }
+        }
     }
 
     function getTopLevelProps() {
@@ -781,7 +1220,28 @@
 
     function getPostInfo(article) {
         const time = article.querySelector('a[href*="/status/"] time');
-        let statusLink = time;
+        let statusLink = time || Array.from(article.querySelectorAll(
+            'a[href*="/status/"]'
+        )).find(function (link) {
+            return /^\/[^/]+\/status\/\d+\/?$/.test(
+                link.getAttribute('href') || ''
+            ) && !link.closest('[data-slot="embedded-tweet-frame"]');
+        });
+
+        if (!statusLink) {
+            const container = article.closest(
+                '[data-href*="/status/"]'
+            );
+            const href = container?.getAttribute('data-href') || '';
+            const match = href.match(/^\/([^/]+)\/status\/(\d+)/);
+            if (match) {
+                return {
+                    username: match[1],
+                    statusId: match[2],
+                    basePath: '/' + match[1] + '/status/' + match[2]
+                };
+            }
+        }
 
         while (statusLink && statusLink.nodeType === 1 &&
             statusLink.tagName !== 'A') {
@@ -853,6 +1313,12 @@
         }
 
         reactionCountsByStatusId.set(statusId, next);
+        const pageStatusId = location.pathname.match(
+            /\/status\/(\d+)/
+        )?.[1];
+        if (pageStatusId === statusId) {
+            writeReactionCountsToSession(statusId, next);
+        }
         return next;
     }
 
@@ -1941,8 +2407,17 @@
             if (!postInfo || postInfo.statusId !== match[1]) continue;
 
             for (const button of article.querySelectorAll(
-                'button[data-testid$="-follow"]'
+                'button[data-testid$="-follow"], ' +
+                'button[data-slot="xds-button"][aria-label]'
             )) {
+                if (
+                    button.matches('[data-slot="xds-button"]') &&
+                    !/(?:follow|フォロー|팔로우|关注|關注)/i.test(
+                        button.getAttribute('aria-label') || ''
+                    )
+                ) {
+                    continue;
+                }
                 rememberAndHide(
                     button.parentElement || button,
                     mobileStatusFollowHidden
@@ -1953,6 +2428,10 @@
     }
 
     function applyMiscVisibility() {
+        document.documentElement.classList.toggle(
+            'x-custom-hide-extras',
+            isEnabled(settings.hideExtras)
+        );
         applyMobileStatusFollowVisibility();
 
         if (!isEnabled(settings.hideExtras)) {
@@ -1981,11 +2460,15 @@
             'a[href^="/i/premium_sign_up?"]'
         )) {
             const premiumAside = link.closest(
-                'aside[role="complementary"]'
+                'aside[role="complementary"], aside'
             );
             if (premiumAside) {
                 rememberAndHide(
-                    premiumAside.parentElement || premiumAside,
+                    document.documentElement.classList.contains(
+                        'x-new-ui-compat'
+                    )
+                        ? premiumAside
+                        : (premiumAside.parentElement || premiumAside),
                     extraHidden
                 );
                 continue;
@@ -2053,6 +2536,40 @@
                         analyticsPrompt,
                     extraHidden
                 );
+            }
+        }
+
+        const dmConversationList = document.querySelector(
+            '#x-chat-conversation-list[data-testid="dm-conversation-scroller"]'
+        );
+        if (dmConversationList) {
+            const suggestionSelector =
+                '[data-testid^="dm-cold-inbox-suggestion-"]';
+            const suggestionRows = Array.from(
+                dmConversationList.querySelectorAll(suggestionSelector)
+            ).map(function (suggestion) {
+                return suggestion.closest('li') || suggestion;
+            });
+
+            for (const row of suggestionRows) {
+                rememberAndHide(row, extraHidden);
+            }
+
+            for (const row of suggestionRows) {
+                const headingRow = row.previousElementSibling;
+                if (headingRow && headingRow.querySelector('h2')) {
+                    rememberAndHide(headingRow, extraHidden);
+                }
+            }
+
+            for (const headingRow of dmConversationList.querySelectorAll(
+                'li'
+            )) {
+                if (!headingRow.querySelector('h2')) continue;
+                const nextRow = headingRow.nextElementSibling;
+                if (nextRow && nextRow.querySelector(suggestionSelector)) {
+                    rememberAndHide(headingRow, extraHidden);
+                }
             }
         }
 
@@ -2620,7 +3137,11 @@
         }
 
         const viewer = getMediaViewerContext();
-        let counts = reactionCountsByStatusId.get(statusId);
+        let counts = reactionCountsByStatusId.get(statusId) ||
+            readReactionCountsFromSession(statusId);
+        if (counts && !reactionCountsByStatusId.has(statusId)) {
+            reactionCountsByStatusId.set(statusId, counts);
+        }
 
         if (!counts && viewer && viewer.statusId === statusId) {
             for (const group of viewer.groups) {
@@ -2651,6 +3172,7 @@
         if (!counts) counts = findReactionCountsOnPage(statusId);
 
         if (!counts) return;
+        writeReactionCountsToSession(statusId, counts);
 
         const tabCounts = {
             quotes: counts.quotes,
@@ -2692,7 +3214,16 @@
 
             countLabel.dataset.statusId = statusId;
 
-            const nextText = ': ' + formatReactionCount(count);
+            const followerContext = getReactionListContext();
+            const followersOnly = followerContext &&
+                reactionFollowerFilterStatusId ===
+                    followerContext.statusId &&
+                tab === followerContext.type;
+            const nextText = followersOnly
+                ? ': ' + formatReactionCount(
+                    countLoadedReactionFollowers()
+                ) + ' (' + formatReactionCount(count) + ')'
+                : ': ' + formatReactionCount(count);
             if (countLabel.textContent !== nextText) {
                 countLabel.textContent = nextText;
             }
@@ -2740,7 +3271,7 @@
                 hideVerifiedBadge: '└ 認証バッジを非表示',
                 showAnalytics: '分析表示 ボタン（自分のみ）',
                 showLikes: 'いいね一覧 ボタン（自分のみ）',
-                showQuotes: '引用一覧 ボタン',
+                showQuotes: '引用・リポスト一覧 ボタン',
                 showReactionCounts: '└ タブ・リポストに反応数を表示',
                 showViewerPostButton: 'メディアビューアー閉じる ボタン',
                 viewerPostAction: 'メディアビューアーを閉じる',
@@ -2766,7 +3297,7 @@
                 hideVerifiedBadge: '└ Hide verification badges',
                 showAnalytics: 'Analytics button (own posts)',
                 showLikes: 'Likes list button (own posts)',
-                showQuotes: 'Quotes list button',
+                showQuotes: 'Quotes・Reposts list button',
                 showReactionCounts: '└ Show counts in tabs/repost area',
                 showViewerPostButton: 'Close media viewer button',
                 viewerPostAction: 'Close media viewer',
@@ -2792,7 +3323,7 @@
                 hideVerifiedBadge: '└ 인증 배지 비표시',
                 showAnalytics: '통계 표시 버튼 (본인만)',
                 showLikes: '좋아요 목록 버튼 (본인만)',
-                showQuotes: '인용 목록 버튼',
+                showQuotes: '인용・리트윗 목록 버튼',
                 showReactionCounts: '└ 탭・리트윗에 반응 수치 표시',
                 showViewerPostButton: '미디어 뷰어 닫기 버튼',
                 viewerPostAction: '미디어 뷰어 닫기',
@@ -2818,7 +3349,7 @@
                 hideVerifiedBadge: '└ 隐藏认证徽章',
                 showAnalytics: '数据分析按钮（仅自己）',
                 showLikes: '点赞列表按钮（仅自己）',
-                showQuotes: '引用列表按钮',
+                showQuotes: '引用・转发列表按钮',
                 showReactionCounts: '└ 在标签页和转发栏显示互动数',
                 showViewerPostButton: '关闭媒体查看器按钮',
                 viewerPostAction: '关闭媒体查看器',
@@ -2844,7 +3375,7 @@
                 hideVerifiedBadge: '└ 隱藏認證徽章',
                 showAnalytics: '數據分析按鈕（僅自己）',
                 showLikes: '按讚列表按鈕（僅自己）',
-                showQuotes: '引用列表按鈕',
+                showQuotes: '引用・轉發列表按鈕',
                 showReactionCounts: '└ 在分頁和轉發欄顯示互動數',
                 showViewerPostButton: '關閉媒體檢視器按鈕',
                 viewerPostAction: '關閉媒體檢視器',
@@ -3569,7 +4100,517 @@
         }
     }
 
+    function getRetweetListMenuText() {
+        return {
+            J: 'リポスト一覧',
+            E: 'Reposts',
+            K: '리트윗 목록',
+            S: '转发列表',
+            T: '轉發列表'
+        }[settings.language] || 'リポスト一覧';
+    }
+
+    function getCurrentStatusPostInfo() {
+        const match = location.pathname.match(
+            /^\/([^/]+)\/status\/(\d+)/
+        );
+        if (!match) return null;
+        return {
+            username: match[1],
+            statusId: match[2],
+            basePath: '/' + match[1] + '/status/' + match[2]
+        };
+    }
+
+    function rememberRetweetMenuPost(event) {
+        const target = event.target;
+        if (!target || typeof target.closest !== 'function') return;
+        const button = target.closest(
+            'button[data-testid="retweet"], ' +
+            'button[data-testid="unretweet"]'
+        );
+        if (!button) return;
+
+        const article = button.closest('article[data-testid="tweet"], article');
+        const postInfo = (article && getPostInfo(article)) ||
+            getCurrentStatusPostInfo();
+        if (!postInfo) return;
+
+        let reposts = null;
+        const label = button.getAttribute('aria-label') || '';
+        const numberMatch = label.match(/[0-9][0-9,\.\s\u00a0]*/);
+        if (numberMatch) {
+            const digits = numberMatch[0].replace(/\D/g, '');
+            if (digits) reposts = Number(digits);
+        }
+
+        if (!Number.isFinite(reposts)) {
+            let counts = reactionCountsByStatusId.get(postInfo.statusId);
+            if (!counts && article) {
+                counts = findReactionCountsNearElement(
+                    article,
+                    postInfo.statusId
+                );
+            }
+            if (counts && Number.isFinite(counts.reposts)) {
+                reposts = counts.reposts;
+            }
+        }
+
+        pendingRetweetMenuPost = {
+            basePath: postInfo.basePath,
+            statusId: postInfo.statusId,
+            reposts
+        };
+    }
+
+    function styleRetweetListMenuItem(item) {
+        const color = getAccentColor();
+        item.style.setProperty('color', color, 'important');
+        for (const element of item.querySelectorAll('div, span, svg, path')) {
+            element.style.setProperty('color', color, 'important');
+            if (element.matches('svg, path')) {
+                element.style.setProperty('fill', color, 'important');
+            }
+        }
+    }
+
+    function buildRetweetListMenuItem(source, postInfo) {
+        const item = source.cloneNode(true);
+        item.removeAttribute('data-testid');
+        item.removeAttribute('href');
+        item.classList.add('x-custom-extras-retweet-list');
+        item.dataset.statusId = postInfo.statusId;
+        item.dataset.basePath = postInfo.basePath;
+        item.setAttribute('role', 'menuitem');
+        item.setAttribute('tabindex', '0');
+        item.querySelectorAll('[id]').forEach(function (element) {
+            element.removeAttribute('id');
+        });
+
+        const svg = item.querySelector('svg');
+        if (svg) {
+            svg.setAttribute('viewBox', '0 -960 960 960');
+            svg.innerHTML =
+                '<path d="M360-200v-80h480v80H360Zm0-240v-80h480v80H360Zm0-240v-80h480v80H360Z' +
+                'M200-160q-33 0-56.5-23.5T120-240q0-33 23.5-56.5T200-320q33 0 56.5 23.5T280-240' +
+                'q0 33-23.5 56.5T200-160Zm0-240q-33 0-56.5-23.5T120-480q0-33 23.5-56.5T200-560' +
+                'q33 0 56.5 23.5T280-480q0 33-23.5 56.5T200-400Zm-56.5-263.5Q120-687 120-720' +
+                't23.5-56.5Q167-800 200-800t56.5 23.5Q280-753 280-720t-23.5 56.5Q233-640 200-640' +
+                't-56.5-23.5Z"></path>';
+        }
+
+        const spans = item.querySelectorAll('span');
+        const label = spans[spans.length - 1];
+        if (label) label.textContent = getRetweetListMenuText();
+        styleRetweetListMenuItem(item);
+
+        function activate(event) {
+            event.preventDefault();
+            event.stopPropagation();
+            event.stopImmediatePropagation();
+            document.dispatchEvent(new KeyboardEvent('keydown', {
+                key: 'Escape',
+                code: 'Escape',
+                bubbles: true
+            }));
+            setTimeout(function () {
+                navigateWithXRouter(postInfo.basePath + '/retweets');
+            }, 0);
+        }
+
+        item.addEventListener('click', activate, true);
+        item.addEventListener('keydown', function (event) {
+            if (event.key === 'Enter' || event.key === ' ') activate(event);
+        }, true);
+        return item;
+    }
+
+    function keepRetweetMenuCursorOnOriginalItem(menu, addedItem, source) {
+        const addedHeight =
+            addedItem.getBoundingClientRect().height ||
+            source.getBoundingClientRect().height;
+
+        if (!(addedHeight > 0)) return;
+
+        const translate = '0 -' + (addedHeight * 1.25) + 'px';
+
+        menu.style.setProperty(
+            'translate',
+            translate,
+            'important'
+        );
+        menu.dataset.customExtrasRetweetMenuShifted = 'true';
+    }
+
+    function scanRetweetMenus() {
+        for (const menu of document.querySelectorAll('[role="menu"]')) {
+            const source = menu.querySelector(
+                '[data-testid="retweetConfirm"], ' +
+                '[data-testid="unretweetConfirm"]'
+            );
+            if (!source || !source.parentElement) continue;
+
+            const postInfo = pendingRetweetMenuPost ||
+                getCurrentStatusPostInfo();
+
+            const existing = menu.querySelector(
+                '.x-custom-extras-retweet-list'
+            );
+            const cachedCounts = postInfo &&
+                reactionCountsByStatusId.get(postInfo.statusId);
+            const reposts = Number.isFinite(postInfo?.reposts)
+                ? postInfo.reposts
+                : cachedCounts?.reposts;
+            if (
+                !isEnabled(settings.showQuotes) ||
+                !postInfo ||
+                !Number.isFinite(reposts) ||
+                reposts <= 0
+            ) {
+                if (existing) {
+                    existing.remove();
+                    menu.style.removeProperty('translate');
+                    delete menu.dataset.customExtrasRetweetMenuShifted;
+                }
+                continue;
+            }
+
+            if (
+                existing &&
+                existing.dataset.statusId === postInfo.statusId
+            ) {
+                styleRetweetListMenuItem(existing);
+                keepRetweetMenuCursorOnOriginalItem(
+                    menu,
+                    existing,
+                    source
+                );
+                continue;
+            }
+            if (existing) existing.remove();
+
+            const addedItem =
+                buildRetweetListMenuItem(source, postInfo);
+
+            source.parentElement.insertBefore(
+                addedItem,
+                source
+            );
+
+            keepRetweetMenuCursorOnOriginalItem(
+                menu,
+                addedItem,
+                source
+            );
+        }
+    }
+
+    function getReactionListContext() {
+        const match = location.pathname.match(
+            /^\/([^/]+)\/status\/(\d+)\/(likes|retweets)\/?$/
+        );
+        if (!match) return null;
+        return {
+            username: match[1],
+            statusId: match[2],
+            type: match[3],
+            path: location.pathname.replace(/\/$/, '')
+        };
+    }
+
+    function getFollowersOnlyText() {
+        return {
+            J: 'フォロワーのみ',
+            E: 'Followers only',
+            K: '팔로워만',
+            SC: '仅限粉丝',
+            TC: '僅限追蹤者'
+        }[settings.language] || 'フォロワーのみ';
+    }
+
+    function isReactionSortMenu(menu) {
+        if (!getReactionListContext()) return false;
+        const labels = Array.from(
+            menu.querySelectorAll('[role="menuitem"]')
+        ).map(function (item) {
+            return item.textContent.trim().toLowerCase();
+        });
+        const relevant = [
+            '話題のポスト', 'relevant', '연관성',
+            '热门帖子', '熱門貼文'
+        ];
+        const latest = ['最新', 'latest', '최신'];
+        return labels.some(label => relevant.includes(label)) &&
+            labels.some(label => latest.includes(label));
+    }
+
+    function restoreReactionFollowerHidden() {
+        for (const [element, previous] of reactionFollowerHidden) {
+            if (element?.style) {
+                if (previous.value) {
+                    element.style.setProperty(
+                        'display',
+                        previous.value,
+                        previous.priority
+                    );
+                }
+                else {
+                    element.style.removeProperty('display');
+                }
+            }
+        }
+        reactionFollowerHidden.clear();
+    }
+
+    function setReactionFollowersOnly(active) {
+        const context = getReactionListContext();
+        restoreReactionFollowerHidden();
+        const wasActive = Boolean(reactionFollowerFilterStatusId);
+        reactionFollowerFilterStatusId = active && context
+            ? context.statusId
+            : '';
+        if (active && context && !wasActive) {
+            reactionFollowerNamesByList.delete(
+                context.statusId + ':' + context.type
+            );
+        }
+        refreshReactionCountDisplays();
+        applyReactionFollowersOnly();
+    }
+
+    function getReactionFollowerTarget(cell) {
+        return cell.closest('[data-testid="cellInnerDiv"]') ||
+            cell.closest('li[role="listitem"]') ||
+            cell;
+    }
+
+    function getReactionCellUsername(cell) {
+        const avatar = cell.querySelector(
+            '[data-testid^="UserAvatar-Container-"]'
+        );
+        if (avatar) {
+            return avatar.getAttribute('data-testid')
+                .replace(/^UserAvatar-Container-/, '')
+                .toLowerCase();
+        }
+        const link = Array.from(cell.querySelectorAll('a[href]'))
+            .map(anchor => anchor.getAttribute('href'))
+            .find(href => /^\/[A-Za-z0-9_]{1,15}$/.test(href || ''));
+        return link ? link.slice(1).toLowerCase() : '';
+    }
+
+    function getReactionFollowerNames(context) {
+        if (!context) return new Set();
+        const key = context.statusId + ':' + context.type;
+        if (!reactionFollowerNamesByList.has(key)) {
+            reactionFollowerNamesByList.set(key, new Set());
+        }
+        return reactionFollowerNamesByList.get(key);
+    }
+
+    function countLoadedReactionFollowers() {
+        return getReactionFollowerNames(
+            getReactionListContext()
+        ).size;
+    }
+
+    function updateReactionFollowerCount(context, followerCount) {
+        const tab = document.querySelector(
+            `a[href*="/status/${context.statusId}/${context.type}"][role="tab"]`
+        );
+        const countLabel = tab?.querySelector('.x-reaction-tab-count');
+        if (!countLabel) return;
+
+        const counts = reactionCountsByStatusId.get(context.statusId);
+        const total = context.type === 'likes'
+            ? counts?.likes
+            : counts?.reposts;
+        if (!Number.isFinite(total)) return;
+
+        countLabel.textContent = ': ' +
+            formatReactionCount(followerCount) +
+            ' (' + formatReactionCount(total) + ')';
+    }
+
+    function applyReactionFollowersOnly() {
+        const context = getReactionListContext();
+        if (
+            !context ||
+            reactionFollowerFilterStatusId !== context.statusId
+        ) {
+            if (
+                context && reactionFollowerFilterStatusId &&
+                reactionFollowerFilterStatusId !== context.statusId
+            ) {
+                reactionFollowerFilterStatusId = '';
+            }
+            restoreReactionFollowerHidden();
+            return;
+        }
+
+        const primary = document.querySelector(
+            '[data-testid="primaryColumn"]'
+        ) || document.querySelector('main');
+        if (!primary) return;
+
+        const followerNames = getReactionFollowerNames(context);
+        for (const cell of primary.querySelectorAll(
+            '[data-testid="UserCell"]'
+        )) {
+            const followsViewer = Boolean(cell.querySelector(
+                '[data-testid="userFollowIndicator"]'
+            ));
+            const target = getReactionFollowerTarget(cell);
+
+            if (followsViewer) {
+                const username = getReactionCellUsername(cell);
+                if (username) followerNames.add(username);
+                if (reactionFollowerHidden.has(target)) {
+                    const previous = reactionFollowerHidden.get(target);
+                    if (previous.value) {
+                        target.style.setProperty(
+                            'display', previous.value, previous.priority
+                        );
+                    }
+                    else target.style.removeProperty('display');
+                    reactionFollowerHidden.delete(target);
+                }
+                continue;
+            }
+
+            if (!reactionFollowerHidden.has(target)) {
+                reactionFollowerHidden.set(target, {
+                    value: target.style.getPropertyValue('display'),
+                    priority: target.style.getPropertyPriority('display')
+                });
+            }
+            target.style.setProperty('display', 'none', 'important');
+        }
+
+        updateReactionFollowerCount(context, followerNames.size);
+    }
+
+    function closeReactionSortMenu(menu) {
+        const escape = new KeyboardEvent('keydown', {
+            key: 'Escape',
+            code: 'Escape',
+            bubbles: true,
+            cancelable: true
+        });
+        menu.dispatchEvent(escape);
+        document.dispatchEvent(escape);
+        setTimeout(function () {
+            if (menu.isConnected) menu.remove();
+        }, 0);
+    }
+
+    function scanReactionFollowerSortMenus() {
+        const context = getReactionListContext();
+        if (!context) return;
+        const active = reactionFollowerFilterStatusId === context.statusId;
+
+        for (const menu of document.querySelectorAll('[role="menu"]')) {
+            if (!isReactionSortMenu(menu)) continue;
+
+            const nativeItems = Array.from(menu.querySelectorAll(
+                ':scope [role="menuitem"]'
+            )).filter(item =>
+                !item.classList.contains('x-reaction-followers-only')
+            );
+            const first = nativeItems[0];
+            if (!first || !first.parentElement) continue;
+
+            let custom = menu.querySelector(
+                '.x-reaction-followers-only'
+            );
+            if (!custom) {
+                custom = first.cloneNode(true);
+                custom.classList.add('x-reaction-followers-only');
+                custom.removeAttribute('data-testid');
+
+                const leaf = Array.from(custom.querySelectorAll('span'))
+                    .find(span =>
+                        !span.querySelector('span') &&
+                        span.textContent.trim()
+                    );
+                if (leaf) leaf.textContent = getFollowersOnlyText();
+
+                if (!custom.querySelector('svg')) {
+                    const sourceCheck = nativeItems
+                        .map(item => item.querySelector('svg'))
+                        .find(Boolean);
+                    const checkHost = custom.lastElementChild;
+                    if (sourceCheck && checkHost) {
+                        checkHost.appendChild(
+                            sourceCheck.cloneNode(true)
+                        );
+                    }
+                }
+
+                custom.addEventListener('click', function (event) {
+                    event.preventDefault();
+                    event.stopPropagation();
+                    setReactionFollowersOnly(true);
+                    closeReactionSortMenu(menu);
+                });
+                first.parentElement.insertBefore(custom, first);
+            }
+
+            for (const child of Array.from(
+                first.parentElement.children
+            )) {
+                if (
+                    child === custom ||
+                    child.getAttribute('role') === 'menuitem' ||
+                    child.querySelector('[role="menuitem"]')
+                ) {
+                    continue;
+                }
+                if (child.textContent.trim()) child.remove();
+            }
+
+            const customText = Array.from(
+                custom.querySelectorAll('span')
+            ).find(span =>
+                !span.querySelector('span') &&
+                span.textContent.trim()
+            );
+            if (customText) {
+                customText.textContent = getFollowersOnlyText();
+            }
+            styleRetweetListMenuItem(custom);
+
+            const customCheck = custom.querySelector('svg');
+            if (customCheck) {
+                customCheck.style.visibility = active
+                    ? 'visible'
+                    : 'hidden';
+            }
+            for (const item of nativeItems) {
+                const check = item.querySelector('svg');
+                if (check) {
+                    check.style.visibility = active
+                        ? 'hidden'
+                        : '';
+                }
+            }
+        }
+    }
+
+    function handleReactionSortMenuClick(event) {
+        const item = event.target?.closest?.('[role="menuitem"]');
+        if (!item || item.classList.contains(
+            'x-reaction-followers-only'
+        )) return;
+        const menu = item.closest('[role="menu"]');
+        if (!menu || !isReactionSortMenu(menu)) return;
+        setReactionFollowersOnly(false);
+    }
+
     function scanArticles() {
+        applyDmRecommendationVisibility();
+        applyNewXUiCompatibility();
         for (const article of document.querySelectorAll('article')) {
             try {
                 addButtonsToArticle(article);
@@ -3583,12 +4624,22 @@
         ensureViewerPostButton();
         applyOwnReactionCountVisibility();
         refreshReactionCountDisplays();
+        applyReactionFollowersOnly();
+        scanRetweetMenus();
+        scanReactionFollowerSortMenus();
         maybeRestoreScrollAnchor();
         ensureSettingsButton();
         if (mutedUserFeature) mutedUserFeature.scan();
     }
 
     let scanScheduled = false;
+
+    document.addEventListener('click', rememberRetweetMenuPost, true);
+    document.addEventListener(
+        'click',
+        handleReactionSortMenuClick,
+        true
+    );
 
     function scheduleScan() {
         if (scanScheduled) {
@@ -5267,3 +6318,7 @@
     })();
     mutedUserFeature.scan();
 })();
+
+
+
+
