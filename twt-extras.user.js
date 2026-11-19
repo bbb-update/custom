@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         X - Custom Extras
 // @namespace    x-custom-extras.personal
-// @version      1.5.6
+// @version      1.5.7
 // @description  Personal X extras, direct post buttons, and profile cleanup
 // @match        https://x.com/*
 // @match        https://twitter.com/*
@@ -4227,6 +4227,24 @@
     }
 
     function keepRetweetMenuCursorOnOriginalItem(menu, addedItem, source) {
+        if (isMobileMode()) {
+            const parent = source.parentElement;
+            if (parent && addedItem.parentElement === parent &&
+                parent.lastElementChild !== addedItem) {
+                parent.appendChild(addedItem);
+            }
+            if (menu.dataset.customExtrasRetweetMenuShifted) {
+                menu.style.removeProperty('translate');
+                delete menu.dataset.customExtrasRetweetMenuShifted;
+            }
+            return;
+        }
+
+        if (source.parentElement && addedItem.parentElement === source.parentElement &&
+            addedItem.nextElementSibling !== source) {
+            source.parentElement.insertBefore(addedItem, source);
+        }
+
         const addedHeight =
             addedItem.getBoundingClientRect().height ||
             source.getBoundingClientRect().height;
