@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         X - Custom Extras
 // @namespace    x-custom-extras.personal
-// @version      1.5.7
+// @version      1.5.9
 // @description  Personal X extras, direct post buttons, and profile cleanup
 // @match        https://x.com/*
 // @match        https://twitter.com/*
@@ -731,6 +731,29 @@
 
         if (event.code === 'KeyD') {
             mediaThumbnailDetailKeyDown = true;
+            return;
+        }
+
+        if (
+            event.code === 'KeyG' && mediaThumbnailDetailKeyDown &&
+            !event.repeat && !event.isComposing &&
+            !event.ctrlKey && !event.metaKey && !event.altKey
+        ) {
+            event.preventDefault();
+            event.stopPropagation();
+            event.stopImmediatePropagation();
+            settings.hideFollowerCount = isEnabled(settings.hideFollowerCount) ? 'X' : 'O';
+            const persisted = loadSettings();
+            persisted.hideFollowerCount = settings.hideFollowerCount;
+            saveSettings(persisted);
+            const checkbox = document.querySelector(
+                '.x-extras-settings-popup input[data-setting="hideFollowerCount"]'
+            );
+            if (checkbox) {
+                checkbox.checked = isEnabled(settings.hideFollowerCount);
+                checkbox.dispatchEvent(new Event('change', { bubbles: true }));
+            }
+            applyFollowerVisibility();
             return;
         }
 
@@ -3889,6 +3912,7 @@
         );
 
         const followerCount = checkboxRow(text.hideFollowerCount, 'hideFollowerCount');
+        followerCount.parentElement.querySelector('span').title = '(Shortcut: D + G)';
         const followerLink = checkboxRow(text.hideFollowerLink, 'hideFollowerLink', true);
 
         followerCount.parentElement.style.minHeight = '30px';
@@ -4510,17 +4534,20 @@
     }
 
     function closeReactionSortMenu(menu) {
+        const items = Array.from(menu.querySelectorAll('[role="menuitem"]'))
+            .filter(item => !item.classList.contains('x-reaction-followers-only'));
+        const selected = items.find(item => item.getAttribute('aria-checked') === 'true' ||
+            item.getAttribute('aria-selected') === 'true') ||
+            items.find(item => item.querySelector('svg')) || items[0];
+        if (selected && typeof selected.click === 'function') {
+            selected.click();
+            return;
+        }
         const escape = new KeyboardEvent('keydown', {
-            key: 'Escape',
-            code: 'Escape',
-            bubbles: true,
-            cancelable: true
+            key: 'Escape', code: 'Escape', bubbles: true, cancelable: true
         });
         menu.dispatchEvent(escape);
         document.dispatchEvent(escape);
-        setTimeout(function () {
-            if (menu.isConnected) menu.remove();
-        }, 0);
     }
 
     function scanReactionFollowerSortMenus() {
@@ -4569,8 +4596,8 @@
                 custom.addEventListener('click', function (event) {
                     event.preventDefault();
                     event.stopPropagation();
-                    setReactionFollowersOnly(true);
                     closeReactionSortMenu(menu);
+                    setReactionFollowersOnly(true);
                 });
                 first.parentElement.insertBefore(custom, first);
             }
