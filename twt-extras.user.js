@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         X - Custom Extras
 // @namespace    x-custom-extras.personal
-// @version      1.5.11
+// @version      1.5.14
 // @description  Personal X extras, direct post buttons, and profile cleanup
 // @match        https://x.com/*
 // @match        https://twitter.com/*
@@ -3735,6 +3735,15 @@
         input.focus();
     }
 
+    function applyExtrasSettingsColorPreview(popup) {
+        const color = accentColors[Number(popup.dataset.previewColor)] || getAccentColor();
+        for (const input of popup.querySelectorAll('input[type="checkbox"]')) input.style.accentColor = color;
+        for (const button of popup.querySelectorAll('[data-color-preview="accent"]')) {
+            button.style.background = color;
+            button.style.borderColor = color;
+        }
+    }
+
     function openSettingsPopup(button = null) {
         const existing = document.querySelector('.x-extras-settings-popup');
         if (existing) {
@@ -3757,6 +3766,7 @@
         const base = getBaseThemeColors();
         const popup = document.createElement('div');
         popup.className = 'x-extras-settings-popup';
+        popup.dataset.previewColor = String(settings.colorTheme);
         popup.style.cssText = `position:fixed;z-index:2147483646;padding:14px;
             border:1px solid ${base.border};border-radius:12px;background:${base.background};
             color:${isLightTheme() ? '#0f1419' : '#e7e9ea'};box-shadow:0 8px 28px rgba(0,0,0,.24);
@@ -3881,6 +3891,7 @@
         exceptionLabel.style.cssText = 'font-size:12px;font-weight:400';
         const register = document.createElement('button');
         register.type = 'button';
+        register.dataset.colorPreview = 'accent';
         register.textContent = text.register;
         register.style.cssText = `height:18px;min-width:46px;padding:0 9px;` +
             `border:1px solid ${getAccentColor()};border-radius:5px;` +
@@ -3982,6 +3993,8 @@
                 choice.style.outline = `2px solid ${isLightTheme() ? '#0f1419' : '#e7e9ea'}`;
                 choice.style.outlineOffset = '2px';
                 choices.dataset.selected = String(i);
+                popup.dataset.previewColor = String(i);
+                applyExtrasSettingsColorPreview(popup);
             });
             choices.appendChild(choice);
         }
@@ -4026,6 +4039,7 @@
             '</svg>';
 
         const save = action(text.save);
+        save.dataset.colorPreview = 'accent';
         save.style.background = getAccentColor();
         save.style.borderColor = getAccentColor();
         save.style.color = isLightTheme() ? '#0f1419' : '#fff';
