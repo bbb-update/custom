@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         X - Custom Extras
 // @namespace    x-custom-extras.personal
-// @version      1.5.9
+// @version      1.5.10
 // @description  Personal X extras, direct post buttons, and profile cleanup
 // @match        https://x.com/*
 // @match        https://twitter.com/*
@@ -34,6 +34,8 @@
         language: 'J',
         colorTheme: 5,
         hideFollowerCount: 'X',
+        showOwnFollowerCountOnly: 'X',
+        hideOwnFollowerCount: 'X',
         hideFollowerLink: 'X'
     };
 
@@ -49,7 +51,7 @@
             'showOwnReactionCountsOnly',
             'showFullLikeCounts',
             'hideMutedAccounts',
-            'hideFollowerCount', 'hideFollowerLink'
+            'hideFollowerCount', 'showOwnFollowerCountOnly', 'hideOwnFollowerCount', 'hideFollowerLink'
         ]) {
             result[key] = result[key] === 'X' ? 'X' : 'O';
         }
@@ -742,9 +744,11 @@
             event.preventDefault();
             event.stopPropagation();
             event.stopImmediatePropagation();
-            settings.hideFollowerCount = isEnabled(settings.hideFollowerCount) ? 'X' : 'O';
+            const key = isEnabled(settings.showOwnFollowerCountOnly)
+                ? 'hideOwnFollowerCount' : 'hideFollowerCount';
+            settings[key] = isEnabled(settings[key]) ? 'X' : 'O';
             const persisted = loadSettings();
-            persisted.hideFollowerCount = settings.hideFollowerCount;
+            persisted[key] = settings[key];
             saveSettings(persisted);
             const checkbox = document.querySelector(
                 '.x-extras-settings-popup input[data-setting="hideFollowerCount"]'
@@ -2637,31 +2641,64 @@
         }
     }
 
+    function shouldHideProfileFollowerCount(owner, viewer) {
+        if (isEnabled(settings.showOwnFollowerCountOnly)) {
+            return !viewer || String(owner).toLowerCase() !== String(viewer).toLowerCase() ||
+                isEnabled(settings.hideOwnFollowerCount);
+        }
+        return isEnabled(settings.hideFollowerCount);
+    }
+
+    function getProfileFollowerControls(primary, owner) {
+        const controls = new Set();
+        const label = '(?:followers?|フォロワー|팔로워|粉丝|粉絲|追蹤者)';
+        const number = '[0-9０-９\\s.,，．\\u00a0\\u202fKkMmBb万萬億亿千人名명]+';
+        const pattern = new RegExp('^(?:' + number + '(?:の)?\\s*' + label + '|' + label + '\\s*' + number + ')$', 'i');
+        for (const control of primary.querySelectorAll('a[href], button, [role="button"]')) {
+            if (control.closest('article, [data-testid="UserCell"], [role="dialog"], .x-extras-settings-popup')) continue;
+            const href = control.getAttribute('href');
+            if (href) {
+                try {
+                    const match = new URL(href, location.href).pathname.match(/^\/([A-Za-z0-9_]{1,15})\/(?:verified_followers|followers)\/?$/);
+                    if (match && match[1].toLowerCase() === owner.toLowerCase()) { controls.add(control); continue; }
+                } catch (_) {}
+            }
+            const text = String(control.textContent || '').replace(/[\u200e\u200f\u202a-\u202e\u2066-\u2069]/g, '').trim();
+            const aria = String(control.getAttribute('aria-label') || '').trim();
+            if (pattern.test(text) || pattern.test(aria)) controls.add(control);
+        }
+        return controls;
+    }
+
+    function getProfileFollowerNumberTargets(control) {
+        const pattern = /^[0-9０-９\s.,，．\u00a0\u202fKkMmBb万萬億亿千人名명]+$/;
+        const matches = Array.from(control.querySelectorAll('span, strong, b, div')).filter(node => {
+            const text = String(node.textContent || '').trim();
+            return /[0-9０-９]/.test(text) && pattern.test(text);
+        });
+        return matches.length ? matches : [control.firstElementChild || control];
+    }
+
     function applyFollowerVisibility() {
-        if (!isEnabled(settings.hideFollowerCount)) {
-            restoreHidden(followerHidden);
-            return;
-        }
-
-        for (const element of Array.from(followerHidden.keys())) {
-            if (!element.isConnected) followerHidden.delete(element);
-        }
-
-        // ============================================================
-        if (!isProfilePage()) return;
-
-        for (const anchor of document.querySelectorAll('a[href*="/verified_followers"]')) {
-            let pathname = '';
-            try { pathname = new URL(anchor.href, location.href).pathname; } catch (e) {}
-            if (!/^\/[^/]+\/verified_followers\/?$/.test(pathname)) continue;
-
-            if (isEnabled(settings.hideFollowerLink)) {
-                rememberAndHide(anchor.parentElement || anchor, followerHidden);
-            } else {
-                const number = anchor.firstElementChild;
-                if (number) rememberAndHide(number, followerHidden);
+        const desired = new Set();
+        const match = isProfilePage() && location.pathname.match(/^\/([A-Za-z0-9_]{1,15})(?:\/|$)/);
+        if (match) {
+            const viewer = isEnabled(settings.showOwnFollowerCountOnly) ? detectMobileLoginUsername() : '';
+            if (shouldHideProfileFollowerCount(match[1], viewer)) {
+                const primary = document.querySelector('[data-testid="primaryColumn"]') || document.querySelector('main');
+                if (primary) for (const control of getProfileFollowerControls(primary, match[1])) {
+                    if (isEnabled(settings.hideFollowerLink)) desired.add(control);
+                    else for (const number of getProfileFollowerNumberTargets(control)) desired.add(number);
+                }
             }
         }
+        for (const [element, previous] of followerHidden) {
+            if (desired.has(element)) continue;
+            if (previous.value) element.style.setProperty('display', previous.value, previous.priority);
+            else element.style.removeProperty('display');
+            followerHidden.delete(element);
+        }
+        for (const element of desired) rememberAndHide(element, followerHidden);
     }
 
     function restoreLikeMetricTexts() {
@@ -3309,6 +3346,7 @@
                 hideMutedAccounts: 'ミュートアカウントを非表示',
                 mutedAccountsManager: 'ミュートリスト管理',
                 hideFollowerCount: 'フォロワー数を非表示',
+                showOwnFollowerCountOnly: '└ 自分のフォロワー数だけ表示',
                 hideFollowerLink: '└ 一覧リンクも非表示',
                 language: '表示言語',
                 color: 'カラー',
@@ -3335,6 +3373,7 @@
                 hideMutedAccounts: 'Hide muted accounts',
                 mutedAccountsManager: 'Manage muted accounts',
                 hideFollowerCount: 'Hide follower count',
+                showOwnFollowerCountOnly: '└ Show only my follower count',
                 hideFollowerLink: '└ Hide follower list link too',
                 language: 'Language',
                 color: 'Color',
@@ -3361,6 +3400,7 @@
                 hideMutedAccounts: '뮤트 계정 비표시',
                 mutedAccountsManager: '뮤트 목록 관리',
                 hideFollowerCount: '팔로워 숫자 비표시',
+                showOwnFollowerCountOnly: '└ 내 팔로워 수만 표시',
                 hideFollowerLink: '└ 목록 링크도 비표시',
                 language: '표시 언어',
                 color: '컬러',
@@ -3387,6 +3427,7 @@
                 hideMutedAccounts: '隐藏静音账号',
                 mutedAccountsManager: '管理静音列表',
                 hideFollowerCount: '隐藏粉丝数',
+                showOwnFollowerCountOnly: '└ 仅显示自己的粉丝数',
                 hideFollowerLink: '└ 同时隐藏列表链接',
                 language: '显示语言',
                 color: '颜色',
@@ -3413,6 +3454,7 @@
                 hideMutedAccounts: '隱藏靜音帳號',
                 mutedAccountsManager: '管理靜音列表',
                 hideFollowerCount: '隱藏追蹤者人數',
+                showOwnFollowerCountOnly: '└ 僅顯示自己的追蹤者人數',
                 hideFollowerLink: '└ 同時隱藏列表連結',
                 language: '顯示語言',
                 color: '顏色',
@@ -3914,6 +3956,11 @@
         const followerCount = checkboxRow(text.hideFollowerCount, 'hideFollowerCount');
         followerCount.parentElement.querySelector('span').title = '(Shortcut: D + G)';
         const followerLink = checkboxRow(text.hideFollowerLink, 'hideFollowerLink', true);
+        const ownFollowerCount = checkboxRow(text.showOwnFollowerCountOnly, 'showOwnFollowerCountOnly', true);
+        ownFollowerCount.parentElement.style.minHeight = '22px';
+        ownFollowerCount.parentElement.style.marginTop = '-4px';
+        ownFollowerCount.parentElement.querySelector('span').style.fontSize = '12px';
+        ownFollowerCount.parentElement.querySelector('span').title = 'D + G toggles your count only; other accounts remain hidden.';
 
         followerCount.parentElement.style.minHeight = '30px';
         followerLink.parentElement.style.minHeight = '22px';
@@ -3921,10 +3968,12 @@
         followerLink.parentElement.querySelector('span').style.fontSize = '12px';
 
         function refreshFollowerDependency() {
-            followerLink.disabled = !followerCount.checked;
-            followerLink.parentElement.style.opacity = followerCount.checked ? '1' : '.45';
+            const enabled = followerCount.checked || ownFollowerCount.checked;
+            followerLink.disabled = !enabled;
+            followerLink.parentElement.style.opacity = enabled ? '1' : '.45';
         }
         followerCount.addEventListener('change', refreshFollowerDependency);
+        ownFollowerCount.addEventListener('change', refreshFollowerDependency);
         refreshFollowerDependency();
 
         const languageRow = document.createElement('label');
