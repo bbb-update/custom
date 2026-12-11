@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         X - Custom Extras
 // @namespace    x-custom-extras.personal
-// @version      1.5.14
+// @version      2.0.0
 // @description  Personal X extras, direct post buttons, and profile cleanup
 // @match        https://x.com/*
 // @match        https://twitter.com/*
@@ -16,6 +16,577 @@
 
 (function () {
     'use strict';
+    function resolveModernXRouter(force=false) {
+        if (!force&&modernRelayRuntime?.router?.navigate) return modernRelayRuntime.router;
+        function candidate(value) {
+            for (const item of [value,value?.router,value?.value,value?.context?.router]) {
+                if (typeof item?.navigate==='function' && typeof item?.buildLocation==='function' && item.options && (item.state || item.latestLocation)) return item;
+            }
+            return null;
+        }
+        const roots=[document.querySelector('main'),document.querySelector('nav'),document.body,...document.querySelectorAll('main [role="tablist"], main article')].filter(Boolean).slice(0,8);
+        for (const element of roots) {
+            const router=modernXProps(element,(props,fiber)=>{
+                let result=candidate(props.router)||candidate(props.value);
+                for(let context=fiber.dependencies?.firstContext,j=0;!result&&context&&j<30;context=context.next,j++) result=candidate(context.memoizedValue);
+                return result;
+            },160);
+            if(router){if(modernRelayRuntime)modernRelayRuntime.router=router;return router;}
+        }
+        return null;
+    }
+
+    function openModernPostAnalytics(path,origin={pathname:location.pathname,search:location.search}) {
+        modernXSource();const router=resolveModernXRouter(true);if(!router?.navigate||typeof router.buildLocation!=='function')return false;
+        try {
+            const built=router.buildLocation({to:path,resetScroll:false});
+            if(!built?.maskedLocation||built.maskedLocation.pathname!==path||built.pathname===path||built.pathname!==origin.pathname)return false;
+            const promise=router.navigate({to:path,resetScroll:false});
+            promise?.catch?.(()=>{});return true;
+        }catch(_){return false;}
+    }
+
+    /* Twemoji graphics: Twitter, Inc. and contributors, CC-BY 4.0. https://github.com/twitter/twemoji */
+    const twemojiMirrors=new Map();
+    const twemojiSegmenter=typeof Intl.Segmenter==='function' ? new Intl.Segmenter(undefined,{granularity:'grapheme'}) : null;
+    let twemojiPending=false;
+    function twemojiParts(text) {
+        if (!twemojiSegmenter || !/[\p{Extended_Pictographic}\p{Regional_Indicator}\u20E3]/u.test(text)) return null;
+        const parts=[...twemojiSegmenter.segment(text)].map(item=>item.segment);
+        return parts.some(part=>/[\p{Emoji_Presentation}\uFE0F\u20E3]/u.test(part) && /[\p{Extended_Pictographic}\p{Regional_Indicator}\u20E3]/u.test(part)) ? parts : null;
+    }
+    function renderTwemojiText(textNode,parts) {
+        let mirror=twemojiMirrors.get(textNode);
+        if (!mirror) {mirror=document.createElement('span');mirror.setAttribute('data-x-twemoji-mirror','');textNode.parentNode.insertBefore(mirror,textNode);twemojiMirrors.set(textNode,mirror);}
+        mirror.__xTwemojiText=textNode.data;
+        const fragment=document.createDocumentFragment();
+        for (const part of parts) {
+            if (!/[\p{Emoji_Presentation}\uFE0F\u20E3]/u.test(part) || !/[\p{Extended_Pictographic}\p{Regional_Indicator}\u20E3]/u.test(part)) {fragment.appendChild(document.createTextNode(part));continue;}
+            const sequence=part.includes('\u200d') ? part : part.replace(/\uFE0F/g,'');
+            const code=[...sequence].map(char=>char.codePointAt(0).toString(16)).join('-');
+            const image=document.createElement('img');image.alt=part;image.draggable=false;image.className='x-restored-twemoji';image.src='https://abs.twimg.com/emoji/v2/svg/'+code+'.svg';
+            image.style.cssText='width:1em;height:1em;display:inline-block;vertical-align:-0.12em;margin:0 .02em;object-fit:contain;pointer-events:none';
+            image.addEventListener('error',()=>image.replaceWith(document.createTextNode(part)),{once:true});fragment.appendChild(image);
+        }
+        mirror.replaceChildren(fragment);textNode.data='';
+    }
+    function refreshNativeTwemoji() {
+        if (!document.body || !twemojiSegmenter || !isNewXUi()) return;
+        for (const [node,mirror] of twemojiMirrors) {
+            if (!node.isConnected || mirror.parentNode!==node.parentNode) {if (node.isConnected && !node.data) node.data=mirror.__xTwemojiText || '';mirror.remove();twemojiMirrors.delete(node);continue;}
+            if (node.data) {const parts=twemojiParts(node.data);if (parts) renderTwemojiText(node,parts);else {mirror.remove();twemojiMirrors.delete(node);}}
+        }
+        const walker=document.createTreeWalker(document.body,NodeFilter.SHOW_TEXT,{acceptNode(node){
+            if (!node.data || !node.parentElement || node.parentElement.closest('script,style,textarea,input,select,svg,[contenteditable="true"],[data-x-twemoji-mirror],#xnrf-account-settings,.x-extras-settings-popup,.x-default-settings-popup')) return NodeFilter.FILTER_REJECT;
+            return twemojiParts(node.data) ? NodeFilter.FILTER_ACCEPT : NodeFilter.FILTER_REJECT;
+        }});
+        const nodes=[];while (walker.nextNode()) nodes.push(walker.currentNode);
+        for (const node of nodes) if (node.isConnected) renderTwemojiText(node,twemojiParts(node.data));
+    }
+    function initializeNativeTwemoji() {
+        const observer=new MutationObserver(records=>{
+            if (twemojiPending || !records.some(record=>!record.target?.parentElement?.closest?.('[data-x-twemoji-mirror]') && !record.target?.closest?.('[data-x-twemoji-mirror]'))) return;
+            twemojiPending=true;queueMicrotask(()=>{twemojiPending=false;observer.disconnect();try {refreshNativeTwemoji();} finally {observer.observe(document.documentElement,{childList:true,subtree:true,characterData:true});}});
+        });
+        observer.observe(document.documentElement,{childList:true,subtree:true,characterData:true});
+        queueMicrotask(()=>{observer.disconnect();try {refreshNativeTwemoji();} finally {observer.observe(document.documentElement,{childList:true,subtree:true,characterData:true});}});
+    }
+    const fullMetricTexts=new Map();
+    function fullMetricInteger(value) {
+        const text=String(value || ''),match=text.match(/\d[\d,\u00a0 ]*/);if (!match) return null;
+        const tail=text.slice(match.index+match[0].length);if (/^[.万萬만kKmMbB]/.test(tail)) return null;
+        const count=Number(match[0].replace(/\D/g,''));return Number.isSafeInteger(count) ? count : null;
+    }
+    function fullMetricViews(article) {
+        const id=getPostInfo(article)?.statusId,record=id && modernXTweetRecord(id);if (!record) return null;
+        for (const name of ['views','view_count_info','viewCounts']) {
+            const item=modernXRecord(modernXRecordField(record,[name]));
+            for (const key of ['count','view_count','viewCount']) {const value=modernXRecordField(item,[key]);if (/^\d+$/.test(String(value ?? ''))) return Number(value);}
+        }
+        return null;
+    }
+    function refreshNativeAnalyticsMetrics() {
+        for (const link of document.querySelectorAll('a.x-link[href*="/status/"][href$="/quotes"]')) {
+            if (!link.querySelector('svg[data-icon="icon-chevron-right-sm"]') || !/^(?:アクティビティを表示|활동\s*(?:보기|표시)|액티비티\s*(?:보기|표시)|View activity|查看动态|查看動態|查看活动|查看活動)$/i.test(link.textContent.trim())) continue;
+            const row=link.parentElement;
+            (row?.children.length===1 && row.classList.contains('mt-2') ? row : link).setAttribute('data-x-activity-hidden','');
+        }
+        if (!document.getElementById('x-analytics-activity-style')) {
+            const style=document.createElement('style');style.id='x-analytics-activity-style';style.textContent='[data-x-activity-hidden]{display:none!important}';(document.head || document.documentElement).appendChild(style);
+        }
+        if (!isEnabled(settings.showFullLikeCounts)) return;
+        for (const body of document.querySelectorAll('[data-slot="xds-modal-body"], [role="dialog"]')) {
+            for (const label of body.querySelectorAll('.sr-only')) {
+                if (!/いいね|likes?|좋아요|마음|リツイート|リポスト|reposts?|返信|repl(?:y|ies)|답글|赞|讚|转发|轉發/i.test(label.textContent)) continue;
+                const count=fullMetricInteger(label.textContent);if (count===null) continue;
+                const value=[...label.parentElement.children].find(node=>node.matches('div[aria-hidden="true"]') && /^\s*\d/.test(node.textContent));if (!value) continue;
+                let state=fullMetricTexts.get(value);
+                if (!state) {state={original:value.textContent,rendered:''};fullMetricTexts.set(value,state);} else if (value.textContent!==state.rendered) state.original=value.textContent;
+                state.rendered=String(count).replace(/\B(?=(\d{3})+(?!\d))/g,',');if (value.textContent!==state.rendered) value.textContent=state.rendered;
+            }
+        }
+    }
+    function refreshFullMetricNumbers() {
+        refreshNativeAnalyticsMetrics();
+        if (!isEnabled(settings.showFullLikeCounts)) {
+            for (const [span,state] of fullMetricTexts) if (span.isConnected && span.textContent===state.rendered) span.textContent=state.original;
+            fullMetricTexts.clear();document.querySelectorAll('[data-x-full-metric-width]').forEach(node=>node.removeAttribute('data-x-full-metric-width'));return;
+        }
+        if (!document.getElementById('x-full-metric-style')) {const style=document.createElement('style');style.id='x-full-metric-style';style.textContent='[data-x-full-metric-width]{width:auto!important;overflow:visible!important}';(document.head || document.documentElement).appendChild(style);}
+        const targets=document.querySelectorAll('a[href*="/analytics"], [data-testid="analyticsButton"], [data-testid="tweetButtonInlineAnalytics"], [aria-label]');
+        for (const target of targets) {
+            const label=target.getAttribute('aria-label') || '';
+            const analytics=target.matches('a[href*="/analytics"], [data-testid="analyticsButton"], [data-testid="tweetButtonInlineAnalytics"]');
+            if (!analytics && !/表示|インプレッション|views?|impressions?|조회|노출|いいね|likes?|좋아요|마음|リツイート|リポスト|reposts?/i.test(label)) continue;
+            const numeric=label.match(/\d[\d,\u00a0 ]*(?:\.\d+)?/g) || [];if (!analytics && numeric.length!==1) continue;
+            let count=fullMetricInteger(label);
+            if (count===null && analytics) {const article=target.closest('article');if (article) count=fullMetricViews(article);}
+            if (count===null) continue;
+            const area=target.querySelector('.x-animated-count-visual,[data-testid="app-text-transition-container"]') || target.querySelector(':scope > div[aria-hidden="true"]');if (!area) continue;
+            const spans=area.querySelectorAll('span');const span=spans[spans.length-1] || area;
+            if (!/\d/.test(span.textContent)) continue;
+            let state=fullMetricTexts.get(span);
+            if (!state) {state={original:span.textContent,rendered:''};fullMetricTexts.set(span,state);} else if (span.textContent!==state.rendered) state.original=span.textContent;
+            state.rendered=String(count).replace(/\B(?=(\d{3})+(?!\d))/g,',');if (span.textContent!==state.rendered) span.textContent=state.rendered;
+            const clip=span.closest('.overflow-hidden');if (clip && target.contains(clip)) clip.setAttribute('data-x-full-metric-width','');
+        }
+        for (const span of fullMetricTexts.keys()) if (!span.isConnected) fullMetricTexts.delete(span);
+    }
+    let postAnalyticsOrigin=null;
+    function openPostAnalytics(href,article) {
+        const url=new URL(href,location.href),origin={pathname:location.pathname,search:location.search,hash:location.hash,state:window.history.state};
+        postAnalyticsOrigin={...origin,url:location.href,scrollX:window.scrollX,scrollY:window.scrollY};
+        if(isNewXUi()){if(openModernPostAnalytics(url.pathname,origin))postAnalyticsOrigin.slot=true;else postAnalyticsOrigin=null;return;}
+        const native=article && [...article.querySelectorAll('a[href*="/analytics"], button[data-testid="analyticsButton"], button[data-testid="tweetButtonInlineAnalytics"]')].find(node=>!node.classList.contains('x-tweet-direct-button'));
+        if (native) {native.click();return;}
+        const destination={pathname:url.pathname,search:url.search,hash:url.hash,query:{},state:{modal:true,backgroundLocation:origin}};
+        if (tryFindHistory()) {try {History_push(destination);return;} catch (_) {}}
+        if (isNewXUi()) {
+            modernXSource();const router=modernRelayRuntime?.router;
+            if (router?.navigate) {router.navigate({to:url.pathname,state:destination.state});return;}
+        }
+        navigateWithXRouter(href);
+    }
+    document.addEventListener('click',event=>{
+        if(event.defaultPrevented||event.button!==0||event.ctrlKey||event.metaKey||event.shiftKey||event.altKey||!isNewXUi())return;
+        const link=event.target?.closest?.('a[href]');if(!link)return;
+        let path;try{const url=new URL(link.getAttribute('href'),location.href);if(url.origin!==location.origin)return;path=url.pathname;}catch(_){return;}
+        if(!/\/status\/\d+\/analytics\/?$/.test(path))return;
+        event.preventDefault();event.stopImmediatePropagation();openPostAnalytics(link.href,link.closest('article'));
+    },true);
+    function restorePostAnalyticsOrigin() {
+        const origin=postAnalyticsOrigin;if (!origin) return;postAnalyticsOrigin=null;
+        if (location.pathname===origin.pathname && location.search===origin.search) return;
+        if(origin.slot)return;
+        if (tryFindHistory() && History_replace) {try {History_replace({pathname:origin.pathname,search:origin.search,hash:origin.hash,state:origin.state,query:{}});setTimeout(()=>window.scrollTo(origin.scrollX,origin.scrollY),50);return;} catch (_) {}}
+        if (isNewXUi() && modernXRouterNavigate(origin.pathname,origin.search)) {setTimeout(()=>window.scrollTo(origin.scrollX,origin.scrollY),50);return;}
+    }
+    document.addEventListener('click',event=>{
+        if (!postAnalyticsOrigin) return;
+        const close=event.target?.closest?.('[data-testid="app-bar-close"], button[aria-label="閉じる"], button[aria-label="Close"], button[aria-label="닫기"]');
+        if (close) setTimeout(restorePostAnalyticsOrigin,80);
+    },true);
+    document.addEventListener('keydown',event=>{if (postAnalyticsOrigin && event.key==='Escape') setTimeout(restorePostAnalyticsOrigin,80);},true);
+
+    const nativeViewerHidden=new Map();
+    function nativeViewerContext() {
+        if (!isNewXUi()) return null;
+        const match=location.pathname.match(/^\/([^/]+)\/status\/(\d+)\/(?:photo|video)\/\d+\/?$/);if (!match) return null;
+        const groups=new Set();
+        for (const action of document.querySelectorAll('[data-engagement-action="reply"]')) {
+            if (action.closest('article')) continue;
+            let group=action.parentElement;
+            for (let i=0;group && i<6;i++,group=group.parentElement) {
+                const repost=group.querySelector('[data-engagement-action="retweet"]'),like=group.querySelector('[data-engagement-action="like"]');
+                if (repost && like && !repost.closest('article') && !like.closest('article')) {groups.add(group);break;}
+            }
+        }
+        for (const group of groups) for (const action of group.querySelectorAll('[data-engagement-action]')) {
+            const type=action.getAttribute('data-engagement-action');if (!['reply','retweet','like','bookmark','share'].includes(type)) continue;
+            const button=action.matches('button') ? action : action.querySelector('button:not(.x-native-viewer-status)');if (!button) continue;
+            button.setAttribute('data-testid',button.getAttribute('aria-pressed')==='true' && type==='retweet' ? 'unretweet' : button.getAttribute('aria-pressed')==='true' && type==='like' ? 'unlike' : type);
+            const count=button.querySelector('.x-animated-count-visual');if (count) count.setAttribute('data-testid','app-text-transition-container');
+        }
+        return groups.size ? {username:match[1],statusId:match[2],postPath:'/'+match[1]+'/status/'+match[2],groups:[...groups]} : null;
+    }
+    function refreshNativeViewerStatusButton() {
+        const viewer=nativeViewerContext();const desired=new Set();
+        if (viewer && isEnabled(settings.showViewerPostButton)) for (const group of viewer.groups) for (const action of group.querySelectorAll('[data-engagement-action="reply"]')) {
+            const original=action.matches('button') ? action : action.querySelector('button:not(.x-native-viewer-status)');if (!original || original.closest('article')) continue;
+            desired.add(original);
+            if (!nativeViewerHidden.has(original)) nativeViewerHidden.set(original,{value:original.style.getPropertyValue('display'),priority:original.style.getPropertyPriority('display')});
+            if (original.style.getPropertyValue('display')!=='none') original.style.setProperty('display','none','important');
+            let button=original.parentElement.querySelector(':scope > .x-native-viewer-status');
+            if (!button) {
+                button=createViewerPostButton(getSettingsText().viewerPostAction,()=>{if (!modernXRouterNavigate(button.dataset.postPath)) navigateWithXRouter(button.dataset.postPath,true);});
+                button.classList.add('x-native-viewer-status');
+                original.parentElement.insertBefore(button,original);
+            }
+            button.dataset.postPath=viewer.postPath;button.title=getSettingsText().viewerPostAction;button.setAttribute('aria-label',getSettingsText().viewerPostAction);
+        }
+        for (const [button,old] of nativeViewerHidden) if (!desired.has(button)) {
+            if (old.value) button.style.setProperty('display',old.value,old.priority);else button.style.removeProperty('display');
+            button.parentElement?.querySelector(':scope > .x-native-viewer-status')?.remove();nativeViewerHidden.delete(button);
+        }
+        if (!viewer) for (const button of document.querySelectorAll('.x-native-viewer-status')) button.remove();
+        return Boolean(viewer);
+    }
+
+    function discoverModernTimelines() {
+        for (const root of document.querySelectorAll('main div[style*="overflow-anchor:"]')) {
+            if (!root.querySelector(':scope > ul') || root.hasAttribute('data-cpft-timeline')) continue;
+            const id=modernXProps(root,props=>typeof props.timelineId==='string' && props.timelineId.startsWith('urt:') ? props.timelineId : null,55);
+            if (id) root.setAttribute('data-cpft-timeline',id);
+        }
+    }
+    function modernXRouterNavigate(pathname, search='') {
+        const router=resolveModernXRouter();
+        if(!router)return false;
+        try {const result=router.navigate({to:pathname,search:Object.fromEntries(new URLSearchParams(search))});result?.catch?.(()=>{});return true;}catch(_){return false;}
+    }
+
+    const nativeRowLayouts = new WeakMap();
+    function stableNativeRowMeasurements(virtualizer) {
+        if (!virtualizer) return null;
+        if (virtualizer.__xCustomRowMeasurements) return virtualizer.__xCustomRowMeasurements;
+        const original=virtualizer.resizeItem,meta={hiddenKeys:new Set()};
+        try {
+            virtualizer.resizeItem=(index,size)=> {
+                if (!Number.isInteger(index) || index<0 || index>=virtualizer.options.count) return original.call(virtualizer,index,size);
+                const key=virtualizer.options.getItemKey(index),hidden=meta.hiddenKeys.has(key),target=hidden ? 0 : size;
+                if (hidden && virtualizer.itemSizeCache.get(key)===target) return;
+                return original.call(virtualizer,index,target);
+            };
+            virtualizer.__xCustomRowMeasurements=meta;return meta;
+        } catch (_) {return null;}
+    }
+    function updateNativeRowSizes(list, selector) {
+        if (!list?.isConnected) return false;
+        const previous=nativeRowLayouts.get(list) || new Set();
+        const hidden=new Set(),changes=[];
+        const virtualizer=modernXProps(list,props=>{
+            const value=props.virtualizer;
+            return typeof value?.resizeItem==='function' && typeof value.options?.getItemKey==='function' && value.itemSizeCache?.get ? value : null;
+        },55);
+        const measurements=stableNativeRowMeasurements(virtualizer);
+        const legacy=list.__xModernCompactRows;
+        if (legacy || list.querySelector('[data-x-modern-zero-row]')) {
+            for (const row of list.children) {if (row.style?.translate) row.style.removeProperty('translate');row.removeAttribute?.('data-x-modern-zero-row');}
+            if (legacy?.baseHeight) list.style.height=legacy.baseHeight;
+            else if (typeof virtualizer?.getTotalSize==='function') list.style.height=virtualizer.getTotalSize()+'px';
+            try {delete list.__xModernCompactRows;} catch (_) {}
+            document.getElementById('x-modern-zero-row-style')?.remove();
+        }
+        for (const row of list.children) {
+            if (!row.matches('li[data-index]')) continue;
+            const content=[...row.children].filter(child=>child.tagName!=='TEMPLATE');
+            const isHidden=content.length>0 && content.every(child=>child.matches(selector) || (!child.hasAttribute('data-href') && child.children.length===1 && child.firstElementChild.matches(selector)));
+            if (isHidden) {hidden.add(row);if (!row.hasAttribute('data-x-native-collapsed')) row.setAttribute('data-x-native-collapsed','');}
+            else if (row.hasAttribute('data-x-native-collapsed')) row.removeAttribute('data-x-native-collapsed');
+            if (!virtualizer) continue;
+            const index=Number(row.dataset.index);
+            if (!Number.isInteger(index) || index<0 || index>=virtualizer.options.count) continue;
+            const key=virtualizer.options.getItemKey(index),wasHidden=measurements?.hiddenKeys.has(key);
+            if (measurements) {if (isHidden) measurements.hiddenKeys.add(key);else measurements.hiddenKeys.delete(key);}
+            if (!isHidden && !previous.has(row) && !wasHidden) continue;
+            const size=isHidden ? 0 : row.offsetHeight;
+            if ((isHidden || size>0) && virtualizer.itemSizeCache.get(key)!==size) changes.push({row,index,key,size});
+        }
+        nativeRowLayouts.set(list,hidden);
+        if (!virtualizer || virtualizer.options.horizontal) return false;
+        for (const item of changes) {
+            if (item.row.parentElement===list && Number(item.row.dataset.index)===item.index && virtualizer.options.getItemKey(item.index)===item.key) virtualizer.resizeItem(item.index,item.size);
+        }
+        return true;
+    }
+    function ensureNativeRowStyle() {
+        if (document.getElementById('x-native-collapsed-row-style')) return;
+        const style=document.createElement('style');style.id='x-native-collapsed-row-style';
+        style.textContent='li[data-x-native-collapsed]{height:0!important;min-height:0!important;margin:0!important;padding:0!important;border:0!important;overflow:hidden!important}';
+        (document.head || document.documentElement).appendChild(style);
+    }
+
+    let modernRelayRuntime = null;
+    let modernRelayCache = {main:null, at:0, source:null};
+    function modernXViewerHandle() {
+        const link=document.querySelector('nav a[data-testid="AppTabBar_Profile_Link"], nav a[aria-label="プロフィール"], nav a[aria-label="프로필"], nav a[aria-label="Profile"]');
+        if (!link?.getAttribute('href')) return '';
+        try {return new URL(link?.getAttribute('href') || '',location.href).pathname.match(/^\/([a-z0-9_]{1,15})\/?$/i)?.[1] || '';} catch (_) {return '';}
+    }
+    function modernXFiber(element) {
+        if (!element) return null;
+        const key=Object.getOwnPropertyNames(element).find(name=>name.startsWith('__reactFiber'));
+        return key ? element[key] : null;
+    }
+    function modernXProps(element, visit, limit = 30) {
+        for (let fiber=modernXFiber(element),i=0;fiber && i<limit;fiber=fiber.return,i++) {
+            try { const value=visit(fiber.memoizedProps || {},fiber); if (value !== undefined && value !== null) return value; } catch (_) {}
+        }
+        return null;
+    }
+    function modernXSource() {
+        const main=document.querySelector('main');
+        if (!main) return null;
+        if (modernRelayCache.main===main && Date.now()-modernRelayCache.at<1500) return modernRelayCache.source;
+        let source=null;
+        function candidate(value) {
+            const environment=value?.environment || value?.relayEnvironment || value;
+            if (typeof environment?.getStore!=='function') return null;
+            try {const store=environment.getStore();const result=store?.getSource?.();if (typeof result?.get==='function') {modernRelayRuntime={store,source:result,environment,router:modernRelayRuntime?.router};return result;}return null;} catch (_) {return null;}
+        }
+        for (const element of [main,...[...main.querySelectorAll('article, [role="tablist"], [data-navigation-stop]')].slice(0,4)]) {
+            source=modernXProps(element,(props,fiber)=>{
+                const router=[props.router,props.value].find(value=>typeof value?.navigate==='function' && value.options?.context?.relayEnvironment);
+                let result=candidate(router?.options?.context?.relayEnvironment) || candidate(props.value) || candidate(props.environment);
+                if (router && modernRelayRuntime) modernRelayRuntime.router=router;
+                for (let context=fiber.dependencies?.firstContext,j=0;!result && context && j<12;context=context.next,j++) result=candidate(context.memoizedValue);
+                return result;
+            },70);
+            if (source) break;
+        }
+        main.setAttribute('data-x-relay-source',source ? 'available' : 'unavailable');
+        modernRelayCache={main,at:Date.now(),source};return source;
+    }
+    function modernXRecord(pointer) {
+        if (!pointer) return null;
+        const id=typeof pointer==='string' ? pointer : pointer.__ref || pointer.__id;
+        return id ? modernXSource()?.get(id) || null : pointer;
+    }
+    function modernXRecordField(record, names) {
+        if (!record) return undefined;
+        for (const name of names) {
+            const key=Object.keys(record).find(key=>key===name || key.startsWith(name+'('));
+            if (key && record[key]!==undefined && record[key]!==null) return record[key];
+        }
+        return undefined;
+    }
+    function modernXTweetRecord(statusId) {
+        const source=modernXSource();
+        if (!source) return null;
+        return source.get(btoa('Tweet:'+statusId)) || source.get('Tweet:'+statusId) || source.get(String(statusId)) || null;
+    }
+    function modernXStats(statusId) {
+        const record=modernXTweetRecord(statusId);
+        if (!record) return null;
+        const queue=[record],seen=new Set(),result={};
+        for (let i=0;i<queue.length && i<14;i++) {
+            const item=queue[i];if (!item || seen.has(item)) continue;seen.add(item);
+            for (const [key,names] of Object.entries({quotes:['quote_count','quoteCount','quotes'],reposts:['retweet_count','retweetCount','repost_count','repostCount'],likes:['favorite_count','favoriteCount','like_count','likeCount']})) {
+                const value=modernXRecordField(item,names);
+                if (typeof value==='number' && Number.isFinite(value)) result[key]=value;
+            }
+            for (const name of ['legacy','counts','engagement','engagements','public_metrics','metrics','stats']) {
+                const child=modernXRecord(modernXRecordField(item,[name]));if (child) queue.push(child);
+            }
+        }
+        return Object.keys(result).length ? result : null;
+    }
+    function compactModernRows(list, hiddenSelector, active = true) {
+        if (!list) return;
+        const key = '__xModernCompactRows';
+        let state = list[key];
+        const rows = [...list.children].filter(row => row.matches('li[data-index]'));
+        if (!rows.length) return;
+        if (!document.getElementById('x-modern-zero-row-style')) {
+            const style=document.createElement('style');style.id='x-modern-zero-row-style';
+            style.textContent='[data-x-modern-zero-row]{height:1px!important;min-height:1px!important;max-height:1px!important;overflow:hidden!important}';
+            (document.head || document.documentElement).appendChild(style);
+        }
+        if (!state) state = list[key] = {hidden: new Map(), original: new Map(), baseHeight: list.style.height, appliedHeight: '', scope: location.pathname};
+        if (state.scope !== location.pathname) {state.hidden.clear();state.scope=location.pathname;}
+        const nativeChanged=Boolean(state.appliedHeight && list.style.height!==state.appliedHeight);
+        if (list.style.height !== state.appliedHeight) state.baseHeight = list.style.height;
+        const info = rows.map(row => ({row, index: Number(row.dataset.index), offset: Number(row.style.transform.match(/translateY\(([-\d.]+)px\)/)?.[1] || 0)})).sort((a,b) => a.index-b.index);
+        for (let i=0;i<info.length;i++) {
+            const item=info[i], next=info[i+1];
+            const cells=[...item.row.querySelectorAll('[data-testid="cellInnerDiv"], [data-testid="UserCell"]')].filter(cell=>!cell.parentElement?.closest('[data-testid="cellInnerDiv"], [data-testid="UserCell"]'));
+            const hidden=active && (item.row.matches(hiddenSelector) || (cells.length ? cells.every(cell=>cell.matches(hiddenSelector)) : Boolean(item.row.querySelector(hiddenSelector))));
+            if (!hidden) {item.row.removeAttribute('data-x-modern-zero-row');state.hidden.delete(item.index);continue;}
+            const previous=state.hidden.get(item.index);
+            let height=next && next.index===item.index+1 ? Math.max(0,next.offset-item.offset) : item.row.getBoundingClientRect().height;
+            if (!(next && next.index===item.index+1) && !nativeChanged && previous?.nativeHeight>1) height=previous.nativeHeight;
+            if (!(height>0) && !(next && next.index===item.index+1)) height=item.row.__xModernMeasuredHeight || 0;
+            state.hidden.set(item.index,{height:Math.max(0,height-1),nativeHeight:height,offset:item.offset});
+            item.row.setAttribute('data-x-modern-zero-row','');
+        }
+        if (!active) state.hidden.clear();
+        for (const item of info) {
+            const row=item.row;
+            if (!state.original.has(row)) state.original.set(row,{value:row.style.getPropertyValue('translate'),priority:row.style.getPropertyPriority('translate')});
+            const delta=[...state.hidden].reduce((sum,[index,value]) => sum+(index<item.index ? value.height : 0),0);
+            if (delta>0) {
+                const value='0px '+(-delta)+'px';
+                if (row.style.getPropertyValue('translate')!==value) row.style.setProperty('translate',value,'important');
+            } else {
+                const old=state.original.get(row);
+                if (old.value) row.style.setProperty('translate',old.value,old.priority);
+                else if (row.style.getPropertyValue('translate')) row.style.removeProperty('translate');
+            }
+        }
+        const total=[...state.hidden.values()].reduce((sum,item)=>sum+item.height,0);
+        const base=Number.parseFloat(state.baseHeight);
+        const height=Number.isFinite(base) && total>0 ? Math.max(0,base-total)+'px' : state.baseHeight;
+        if (list.style.height!==height) list.style.height=height;
+        state.appliedHeight=height;
+        for (const row of state.original.keys()) if (!row.isConnected) state.original.delete(row);
+    }
+    function readModernReactionCounts(statusId) {
+        if (!isNewXUi()) return null;
+        const counts=modernXStats(statusId);
+        if (!counts) return null;
+        const previous=reactionCountsByStatusId.get(statusId) || {};
+        const result={...previous,...counts,checkedAt:Date.now()};
+        reactionCountsByStatusId.set(statusId,result);
+        return result;
+    }
+
+    function refreshModernReactionUsers() {
+        if (!getReactionListContext() || !isNewXUi()) return;
+        const main=document.querySelector('main');
+        for (const cell of main.querySelectorAll('[data-navigation-stop][data-href]')) {
+            let username='';
+            try {username=new URL(cell.getAttribute('data-href'),location.href).pathname.match(/^\/([a-z0-9_]{1,15})\/?$/i)?.[1] || '';} catch (_) {}
+            if (!username || cell.closest('article')) continue;
+            cell.setAttribute('data-testid','UserCell');
+            const img=cell.querySelector('img[alt^="@"]');
+            if (img?.closest('a')) img.closest('a').setAttribute('data-testid','UserAvatar-Container-'+username);
+            const badge=[...cell.querySelectorAll('div,span')].find(node=>!node.children.length && /^(?:フォローされています|나를 팔로우합니다|회원님을 팔로우합니다|Follows you)$/i.test(node.textContent.trim()));
+            if (badge) badge.setAttribute('data-testid','userFollowIndicator');
+        }
+        const context=getReactionListContext();
+        readModernReactionCounts(context.statusId);
+        ensureNativeRowStyle();
+        for (const list of main.querySelectorAll('ul')) updateNativeRowSizes(list,'[data-testid="UserCell"][style*="display: none"]');
+    }
+
+    function refreshModernTimelineQuoteCounts() {
+        if (!isNewXUi() || !isEnabled(settings.showReactionCounts)) return;
+        const viewer=detectMobileLoginUsername();
+        for (const article of document.querySelectorAll('main article[data-testid="tweet"]')) {
+            if (article.querySelector('article') || article.closest('[data-slot="embedded-tweet-frame"]')) continue;
+            const info=getPostInfo(article);if (!info) continue;
+            if (isEnabled(settings.showOwnReactionCountsOnly) && (!viewer || !canShowReactionCounts(info.username,viewer))) continue;
+            const counts=readModernReactionCounts(info.statusId);
+            if (counts) updateQuoteCountForButton(article.querySelector('button[data-testid="retweet"], button[data-testid="unretweet"]'),info.statusId,counts.quotes);
+        }
+    }
+
+
+    function modernXProfileHeader() {
+        const main = document.querySelector('main');
+        if (!main?.querySelector('[data-slot="xds-button"], [data-cpft-timeline]')) return null;
+        const title = main.querySelector('h1');
+        if (!title || title.closest('article')) return null;
+        let candidate = null;
+        for (let host = title.parentElement; host && host !== main; host = host.parentElement) {
+            if (host.querySelector('[role="tablist"], article')) return candidate;
+            if (host.querySelector('a[href$="/photo"] img[alt^="@"]')) candidate = host;
+        }
+        return candidate;
+    }
+
+    function modernXProfileAction(header) {
+        if (!header) return null;
+        const edit=header.querySelector('a[data-testid="editProfileButton"], a[href$="/settings/profile"]');
+        if (edit) return edit;
+        const row=header.querySelector('a[href$="/photo"]')?.parentElement;
+        return row && [...row.querySelectorAll('button')].at(-1) || null;
+    }
+
+    function applyModernXStructure() {
+        discoverModernTimelines();
+        const main = document.querySelector('main');
+        if (!main?.querySelector('[data-slot="xds-button"], [data-cpft-timeline]')) return false;
+        if (!main.hasAttribute('data-testid')) main.setAttribute('data-testid', 'primaryColumn');
+        const header = modernXProfileHeader();
+        if (header) {
+            header.setAttribute('data-x-profile-header', '');
+            const name = header.querySelector('h1')?.parentElement?.parentElement;
+            if (name && !name.hasAttribute('data-testid')) name.setAttribute('data-testid', 'UserName');
+            const description = [...header.querySelectorAll('div.whitespace-pre-wrap')].find(node => !node.closest('[data-testid="UserName"]'));
+            if (description) description.setAttribute('data-testid', 'UserDescription');
+        }
+        for (const article of main.querySelectorAll('article')) {
+            if (article.querySelector('article')) { article.removeAttribute('data-testid'); continue; }
+            if (article.closest('[data-slot="embedded-tweet-frame"]')) continue;
+            const cell = article.closest('[data-navigation-stop][data-href]') || article.parentElement;
+            if (!cell) continue;
+            cell.setAttribute('data-testid', 'cellInnerDiv');
+            if (location.pathname.startsWith('/notifications')) continue;
+            article.setAttribute('data-testid', 'tweet');
+            const text = [...article.querySelectorAll('div.whitespace-pre-wrap')].find(node => !node.closest('[data-slot="embedded-tweet-frame"]') && node.hasAttribute('lang')) ||
+                [...article.querySelectorAll('div.whitespace-pre-wrap')].find(node => !node.closest('[data-slot="embedded-tweet-frame"]') && !/^(?:返信先|Replying to|답글 대상)[:：]/i.test(node.textContent.trim()));
+            if (text) text.setAttribute('data-testid', 'tweetText');
+            const name = article.querySelector('.x-middot-group') || article.querySelector('[data-anchor-to-hovered-child]');
+            if (name) name.setAttribute('data-testid', 'User-Name');
+            const more = [...article.querySelectorAll('button[aria-haspopup="menu"]')].find(node=>!node.closest('[data-engagement-action], [data-slot="embedded-tweet-frame"]') && (node.querySelector('use[href="#icon-more-dots-hor"]') || /もっと|more|더 보기/i.test(node.getAttribute('aria-label') || '')));
+            if (more) more.setAttribute('data-testid','caret');
+            const status = [...article.querySelectorAll('a[href*="/status/"]')].find(link => {
+                if (link.closest('[data-slot="embedded-tweet-frame"]')) return false;
+                try { return /^\/[^/]+\/status\/\d+\/?$/.test(new URL(link.getAttribute('href'), location.href).pathname); } catch (_) { return false; }
+            });
+            if (status && !status.querySelector('time')) {
+                const marker = document.createElement('time'); marker.setAttribute('datetime', ''); marker.hidden = true; status.appendChild(marker);
+            }
+            const icon = [...cell.querySelectorAll('svg[data-icon^="icon-repost"]')].find(node => !node.closest('[data-engagement-action], [data-slot="embedded-tweet-frame"]'));
+            let social = icon?.closest('div');
+            while (social && social !== cell && !social.querySelector('a[href]')) social = social.parentElement;
+            if (social?.contains(article)) social = null;
+            if (social) social.setAttribute('data-testid', 'socialContext');
+            const reply = [...article.querySelectorAll('div')].find(node => /^(?:返信先|Replying to|답글 대상)[:：]?\s/.test(node.textContent.trim()) && node.querySelector('a[href]') && !node.querySelector('div'));
+            if (reply) reply.setAttribute('data-x-reply-context', '');
+        }
+        for (const menu of document.querySelectorAll('[role="menu"]')) {
+            for (const item of menu.querySelectorAll('[role="menuitem"]')) {
+                if (item.hasAttribute('data-testid') || item.matches('[class*="x-custom-extras"]')) continue;
+                const text = item.textContent.trim();
+                let testId = '';
+                if (/^(?:リポストを取り消す|リツイートを取り消す|Undo repost|Undo Retweet|재게시 취소|리트윗 취소)$/i.test(text)) testId = 'unretweetConfirm';
+                else if (/^(?:リポスト|リツイート|Repost|Retweet|재게시|리트윗)$/i.test(text)) testId = 'retweetConfirm';
+                else if (/@[a-z0-9_]+/i.test(text) && /ミュートを解除|Unmute|뮤트 해제/i.test(text)) testId = 'unmute';
+                else if (/@[a-z0-9_]+/i.test(text) && /ミュート|Mute|뮤트/i.test(text)) testId = 'mute';
+                else if (/@[a-z0-9_]+/i.test(text) && /ブロック解除|Unblock|차단 해제/i.test(text)) testId = 'unblock';
+                else if (/@[a-z0-9_]+/i.test(text) && /ブロック|Block|차단/i.test(text)) testId = 'block';
+                if (testId) item.setAttribute('data-testid', testId);
+            }
+        }
+        return true;
+    }
+
+    function positionModernXShortcuts() {
+        const header = modernXProfileHeader();
+        const wrapper = document.querySelector('.x-profile-shortcut-wrapper');
+        const following = header && [...header.querySelectorAll('a[href]')].find(link => {
+            try { return /^\/[^/]+\/following\/?$/.test(new URL(link.getAttribute('href'), location.href).pathname); } catch (_) { return false; }
+        });
+        if (!wrapper?.parentElement || !following) return;
+        const host = wrapper.parentElement.getBoundingClientRect(), stats = following.getBoundingClientRect();
+        const edge = header.getBoundingClientRect();
+        const values = {position: 'absolute', top: (stats.top + stats.height / 2 - host.top - 11) + 'px', right: (host.right - edge.right + 8) + 'px', bottom: 'auto'};
+        for (const [key, value] of Object.entries(values)) if (wrapper.style[key] !== value) wrapper.style[key] = value;
+    }
+
+    function positionModernXControls() {
+        positionModernXShortcuts();
+        const header = modernXProfileHeader();
+        const action = modernXProfileAction(header);
+        if (!action) return;
+        const row = header.querySelector('a[href$="/photo"]')?.parentElement;
+        if (!row || !header.contains(row)) return;
+        if (row.style.paddingBottom !== '28px') row.style.paddingBottom = '28px';
+        for (const [selector, right, offset] of [
+            ['.x-custom-extras-settings-wrapper', 35, 7],
+            ['.x-profile-settings-wrapper', 8, 5],
+            ['#x-private-profile-anchor', 72, 7]
+        ]) {
+            const wrapper = document.querySelector(selector);
+            if (!wrapper || !wrapper.parentElement) continue;
+            const host = wrapper.parentElement.getBoundingClientRect(), rect = action.getBoundingClientRect();
+            const values = {position: 'absolute', top: (rect.bottom - host.top + offset) + 'px', right: (host.right - rect.right + right) + 'px', bottom: 'auto'};
+            for (const [key, value] of Object.entries(values)) if (wrapper.style[key] !== value) wrapper.style[key] = value;
+        }
+    }
+
 
     const SETTINGS_KEY = 'x-custom-extras-settings-v1';
     const DEFAULT_SETTINGS = {
@@ -125,6 +696,7 @@
         main.setAttribute('data-testid', 'primaryColumn');
 
         for (const article of main.querySelectorAll('article')) {
+            if (article.querySelector('article') || article.closest('[data-slot="embedded-tweet-frame"]')) continue;
             article.setAttribute('data-testid', 'tweet');
 
             const cell = getNewUiStatusContainer(article);
@@ -798,7 +1370,7 @@
         mediaThumbnailDetailKeyDown = false;
     });
 
-    document.addEventListener('click', function (event) {
+    window.addEventListener('click', function (event) {
         if (!isEnabled(settings.enableMediaThumbnailShortcut) ||
             !mediaThumbnailDetailKeyDown || event.button !== 0 ||
             !/^\/[^/]+\/media\/?$/.test(location.pathname)) {
@@ -831,7 +1403,12 @@
             }
         };
         clearFocus();
-        navigateWithXRouter(match[1]);
+        let opened=false;
+        if (isNewXUi()) {
+            modernXSource();const router=resolveModernXRouter(true);
+            if (router?.navigate) {try {const result=router.navigate({to:match[1]});result?.catch?.(()=>{});opened=true;}catch(_){}}
+        }
+        if (!opened) navigateWithXRouter(match[1]);
         requestAnimationFrame(clearFocus);
         setTimeout(clearFocus, 80);
         setTimeout(clearFocus, 250);
@@ -1175,7 +1752,7 @@
             event.preventDefault();
             event.stopPropagation();
             captureScrollAnchor(link.closest('article'));
-            navigateWithXRouter(link.href);
+            if (/\/status\/\d+\/analytics\/?$/.test(new URL(link.href,location.href).pathname)) openPostAnalytics(link.href,link.closest('article'));else navigateWithXRouter(link.href);
         });
 
         return link;
@@ -1390,6 +1967,8 @@
     }
 
     function findReactionCountsOnPage(statusId) {
+        const modern = readModernReactionCounts(statusId);
+        if (modern) return modern;
         const cached = reactionCountsByStatusId.get(statusId);
         const now = Date.now();
 
@@ -1549,6 +2128,8 @@
     }
 
     function getQuoteCount(article, statusId) {
+        const modern = readModernReactionCounts(statusId);
+        if (typeof modern?.quotes === 'number') return modern.quotes;
         const cached = quoteCountCache.get(article);
         const now = Date.now();
 
@@ -1656,6 +2237,8 @@
     }
 
     function getLikeCount(article, statusId) {
+        const modern = readModernReactionCounts(statusId);
+        if (typeof modern?.likes === 'number') return modern.likes;
         const cached = likeCountCache.get(article);
         const now = Date.now();
 
@@ -1697,6 +2280,7 @@
     }
 
     function getLoggedInUsername() {
+        if (isNewXUi()) {const handle = modernXViewerHandle(); if (handle) return handle;}
         const profileLink = document.querySelector(
             'a[data-testid="AppTabBar_Profile_Link"][href]'
         );
@@ -2019,14 +2603,10 @@
     }
 
     function findArticleButtonWrapper(article) {
-        for (const wrapper of article.querySelectorAll(
-            '.x-tweet-direct-buttons'
-        )) {
-            if (getContainingArticle(wrapper) === article) {
-                return wrapper;
-            }
-        }
-        return null;
+        const wrappers = [...article.querySelectorAll('.x-tweet-direct-buttons')].filter(wrapper => getContainingArticle(wrapper) === article);
+        const first = wrappers[0] || null;
+        if (isNewXUi()) for (const wrapper of wrappers.slice(1)) wrapper.remove();
+        return first;
     }
 
     function addMobileButtonsToArticle(article, postInfo) {
@@ -2054,7 +2634,7 @@
             likeCount !== 0;
         const quoteCount = getQuoteCount(article, postInfo.statusId);
         const showQuotes =
-            isEnabled(settings.showQuotes) && quoteCount > 0;
+            isEnabled(settings.showQuotes) && (quoteCount > 0 || (isNewXUi() && quoteCount === null));
         const detailMatch = location.pathname.match(
             /^\/[^/]+\/status\/(\d+)\/?$/
         );
@@ -2239,6 +2819,8 @@
     }
 
     function addButtonsToArticle(article) {
+        if (isNewXUi() && /^\/notifications(?:\/|$)/.test(location.pathname)) return;
+        if (isNewXUi() && (article.querySelector('article') || article.closest('[data-slot="embedded-tweet-frame"]'))) return;
         if (isEnabled(settings.hideExtras)) {
             hideGrokButton(article);
         }
@@ -2304,7 +2886,7 @@
             likeCount !== 0;
         const quoteCount = getQuoteCount(article, postInfo.statusId);
         const showQuotesForThisPost =
-            isEnabled(settings.showQuotes) && quoteCount > 0;
+            isEnabled(settings.showQuotes) && (quoteCount > 0 || (isNewXUi() && quoteCount === null));
 
         const buttonSignature = [
             postInfo.statusId,
@@ -2451,7 +3033,22 @@
         }
     }
 
+    const premiumPromptAttempts=new WeakMap();
+    function dismissPremiumPlanPrompt() {
+        if(!isEnabled(settings.hideExtras))return;
+        for(const dialog of document.querySelectorAll('[role="dialog"].x-commerce-modal')) {
+            if(!dialog.querySelector('.x-commerce-plan-picker')||!dialog.querySelector('button[data-sku-id]'))continue;
+            if(dialog.querySelector('input[autocomplete^="cc-"],iframe[src*="checkout"],iframe[src*="stripe"]'))continue;
+            const close=dialog.querySelector('[data-slot="xds-modal-header"] svg[data-icon^="icon-close"]')?.closest('button')||dialog.querySelector('button[aria-label="Close"],button[aria-label="閉じる"],button[aria-label="닫기"],button[aria-label="关闭"],button[aria-label="關閉"]');
+            if(!close)continue;
+            const previous=premiumPromptAttempts.get(dialog)||{count:0,at:0};
+            if(previous.count>=3||previous.count&&Date.now()-previous.at<1000)continue;
+            premiumPromptAttempts.set(dialog,{count:previous.count+1,at:Date.now()});close.click();
+        }
+    }
+
     function applyMiscVisibility() {
+        dismissPremiumPlanPrompt();
         document.documentElement.classList.toggle(
             'x-custom-hide-extras',
             isEnabled(settings.hideExtras)
@@ -2646,13 +3243,15 @@
         return isEnabled(settings.hideFollowerCount);
     }
 
-    function getProfileFollowerControls(primary, owner) {
+    function getProfileFollowerControls(primary, owner, hoverCard = false) {
         const controls = new Set();
         const label = '(?:followers?|フォロワー|팔로워|粉丝|粉絲|追蹤者)';
         const number = '[0-9０-９\\s.,，．\\u00a0\\u202fKkMmBb万萬億亿千人名명]+';
         const pattern = new RegExp('^(?:' + number + '(?:の)?\\s*' + label + '|' + label + '\\s*' + number + ')$', 'i');
         for (const control of primary.querySelectorAll('a[href], button, [role="button"]')) {
-            if (control.closest('article, [data-testid="UserCell"], [role="dialog"], .x-extras-settings-popup')) continue;
+            const excluded = control.closest('article, .x-extras-settings-popup');
+            if (excluded && (!hoverCard || primary.contains(excluded))) continue;
+            if (!hoverCard && control.closest('[data-testid="UserCell"], [role="dialog"], [role="tooltip"], [data-testid="HoverCard"], [data-testid="hoverCard"]')) continue;
             const href = control.getAttribute('href');
             if (href) {
                 try {
@@ -2676,18 +3275,50 @@
         return matches.length ? matches : [control.firstElementChild || control];
     }
 
+    function getFollowerControlOwner(control) {
+        try {
+            const href = control.getAttribute('href');
+            if (!href) return '';
+            return new URL(href, location.href).pathname.match(/^\/([A-Za-z0-9_]{1,15})\/(?:verified_followers|followers|following)\/?$/)?.[1] || '';
+        } catch (_) { return ''; }
+    }
+
+    function getHoverProfileOwner(card) {
+        const owners = new Set();
+        for (const link of card.querySelectorAll('a[href]')) {
+            const owner = getFollowerControlOwner(link);
+            if (owner) owners.add(owner.toLowerCase());
+        }
+        if (owners.size === 1) return [...owners][0];
+        if (owners.size > 1) return '';
+        const avatar = card.querySelector('[data-testid^="UserAvatar-Container-"]');
+        const name = avatar?.getAttribute('data-testid')?.replace(/^UserAvatar-Container-/, '') || '';
+        return /^[A-Za-z0-9_]{1,15}$/.test(name) ? name : '';
+    }
+
+    function addHiddenFollowerControl(desired, control) {
+        if (isEnabled(settings.hideFollowerLink)) desired.add(control);
+        else for (const number of getProfileFollowerNumberTargets(control)) desired.add(number);
+    }
+
     function applyFollowerVisibility() {
         const desired = new Set();
+        const viewer = isEnabled(settings.showOwnFollowerCountOnly) ? detectMobileLoginUsername() : '';
         const match = isProfilePage() && location.pathname.match(/^\/([A-Za-z0-9_]{1,15})(?:\/|$)/);
-        if (match) {
-            const viewer = isEnabled(settings.showOwnFollowerCountOnly) ? detectMobileLoginUsername() : '';
-            if (shouldHideProfileFollowerCount(match[1], viewer)) {
-                const primary = document.querySelector('[data-testid="primaryColumn"]') || document.querySelector('main');
-                if (primary) for (const control of getProfileFollowerControls(primary, match[1])) {
-                    if (isEnabled(settings.hideFollowerLink)) desired.add(control);
-                    else for (const number of getProfileFollowerNumberTargets(control)) desired.add(number);
-                }
-            }
+        if (match && shouldHideProfileFollowerCount(match[1], viewer)) {
+            const primary = document.querySelector('[data-testid="primaryColumn"]') || document.querySelector('main');
+            if (primary) for (const control of getProfileFollowerControls(primary, match[1])) addHiddenFollowerControl(desired, control);
+        }
+        for (const control of document.querySelectorAll('a[href*="/followers"], a[href*="/verified_followers"]')) {
+            if (control.closest('.x-extras-settings-popup, .x-extras-exception-popup')) continue;
+            if (control.closest('article') && !control.closest('[data-testid="HoverCard"], [data-testid="hoverCard"]')) continue;
+            const owner = getFollowerControlOwner(control);
+            if (owner && /[0-9０-９]/.test(control.textContent || '') && shouldHideProfileFollowerCount(owner, viewer)) addHiddenFollowerControl(desired, control);
+        }
+        for (const card of document.querySelectorAll('[data-testid="HoverCard"], [data-testid="hoverCard"], [role="dialog"], [role="tooltip"]')) {
+            const owner = getHoverProfileOwner(card);
+            if (!owner || !shouldHideProfileFollowerCount(owner, viewer)) continue;
+            for (const control of getProfileFollowerControls(card, owner, true)) addHiddenFollowerControl(desired, control);
         }
         for (const [element, previous] of followerHidden) {
             if (desired.has(element)) continue;
@@ -2728,7 +3359,7 @@
             if (!visibleArea) continue;
             const spans = visibleArea.querySelectorAll('span');
             const valueSpan = spans[spans.length - 1];
-            if (!valueSpan) continue;
+            if (!valueSpan || fullMetricTexts.has(valueSpan)) continue;
 
             if (!originalLikeMetricTexts.has(valueSpan)) {
                 originalLikeMetricTexts.set(valueSpan, valueSpan.textContent);
@@ -2799,7 +3430,7 @@
             if (!transition) continue;
             const spans = transition.querySelectorAll('span');
             const valueSpan = spans[spans.length - 1];
-            if (!valueSpan) continue;
+            if (!valueSpan || fullMetricTexts.has(valueSpan)) continue;
 
             if (count < 1000) {
                 const previous = originalPostLikeTexts.get(valueSpan);
@@ -2838,6 +3469,7 @@
     }
 
     function getMediaViewerContext() {
+        const native=nativeViewerContext();if (native?.groups.length) return native;
         const mediaMatch = location.pathname.match(
             /^\/([^/]+)\/status\/(\d+)\/(?:photo|video)\/\d+\/?$/
         );
@@ -2875,6 +3507,7 @@
     }
 
     function ensureViewerPostButton() {
+        if (refreshNativeViewerStatusButton()) return;
         const viewer = getMediaViewerContext();
 
         if (!isEnabled(settings.showViewerPostButton) || !viewer) {
@@ -3250,7 +3883,7 @@
             const label = labels.find(function (span) {
                 return !span.classList.contains(
                     'x-reaction-tab-count'
-                ) && !span.querySelector('span') &&
+                ) && !span.closest('[aria-hidden="true"], .invisible') && !span.querySelector('span') &&
                     span.textContent.trim();
             });
 
@@ -4205,6 +4838,7 @@
         pendingRetweetMenuPost = {
             basePath: postInfo.basePath,
             statusId: postInfo.statusId,
+            cursorY: event.clientY > 0 ? event.clientY : null,
             reposts
         };
     }
@@ -4246,15 +4880,20 @@
         }
 
         const spans = item.querySelectorAll('span');
-        const label = spans[spans.length - 1];
+        const label = item.matches('[data-slot="xds-menu-item"]')
+            ? item.querySelector(':scope > div:last-child') : spans[spans.length - 1];
         if (label) label.textContent = getRetweetListMenuText();
+        item.removeAttribute('id');
         styleRetweetListMenuItem(item);
 
         function activate(event) {
             event.preventDefault();
             event.stopPropagation();
             event.stopImmediatePropagation();
-            document.dispatchEvent(new KeyboardEvent('keydown', {
+            const menu = item.closest('[data-slot="xds-menu-content"]');
+            const trigger = menu && document.getElementById(menu.getAttribute('aria-labelledby'));
+            if (trigger?.getAttribute('aria-expanded') === 'true') trigger.click();
+            else document.dispatchEvent(new KeyboardEvent('keydown', {
                 key: 'Escape',
                 code: 'Escape',
                 bubbles: true
@@ -4272,6 +4911,24 @@
     }
 
     function keepRetweetMenuCursorOnOriginalItem(menu, addedItem, source) {
+        if (menu.matches('[data-slot="xds-menu-content"]')) {
+            if (isMobileMode()) {
+                const host = menu.querySelector(':scope > div') || source.parentElement;
+                if (host.lastElementChild !== addedItem) host.appendChild(addedItem);
+                menu.style.removeProperty('translate');
+                return;
+            }
+            if (addedItem.nextElementSibling !== source) source.parentElement.insertBefore(addedItem, source);
+            const rect = source.getBoundingClientRect();
+            const anchor = Number(menu.dataset.xRepostAnchorY);
+            if (Number.isFinite(anchor) && rect.height > 0) {
+                const previous = Number(menu.style.translate.match(/([-\d.]+)px$/)?.[1] || 0);
+                const next = previous + anchor - rect.top - rect.height / 2;
+                const value = '0px ' + next + 'px';
+                if (menu.style.translate !== value) menu.style.setProperty('translate', value, 'important');
+            }
+            return;
+        }
         if (isMobileMode()) {
             const parent = source.parentElement;
             if (parent && addedItem.parentElement === parent &&
@@ -4313,6 +4970,10 @@
                 '[data-testid="unretweetConfirm"]'
             );
             if (!source || !source.parentElement) continue;
+            if (menu.matches('[data-slot="xds-menu-content"]') && !menu.dataset.xRepostAnchorY) {
+                const rect = source.getBoundingClientRect();
+                menu.dataset.xRepostAnchorY = String(pendingRetweetMenuPost?.cursorY ?? (rect.top + rect.height / 2));
+            }
 
             const postInfo = pendingRetweetMenuPost ||
                 getCurrentStatusPostInfo();
@@ -4395,7 +5056,7 @@
     function isReactionSortMenu(menu) {
         if (!getReactionListContext()) return false;
         const labels = Array.from(
-            menu.querySelectorAll('[role="menuitem"]')
+            menu.querySelectorAll('[role^="menuitem"]')
         ).map(function (item) {
             return item.textContent.trim().toLowerCase();
         });
@@ -4555,7 +5216,7 @@
     }
 
     function closeReactionSortMenu(menu) {
-        const items = Array.from(menu.querySelectorAll('[role="menuitem"]'))
+        const items = Array.from(menu.querySelectorAll('[role^="menuitem"]'))
             .filter(item => !item.classList.contains('x-reaction-followers-only'));
         const selected = items.find(item => item.getAttribute('aria-checked') === 'true' ||
             item.getAttribute('aria-selected') === 'true') ||
@@ -4580,7 +5241,7 @@
             if (!isReactionSortMenu(menu)) continue;
 
             const nativeItems = Array.from(menu.querySelectorAll(
-                ':scope [role="menuitem"]'
+                ':scope [role^="menuitem"]'
             )).filter(item =>
                 !item.classList.contains('x-reaction-followers-only')
             );
@@ -4594,6 +5255,8 @@
                 custom = first.cloneNode(true);
                 custom.classList.add('x-reaction-followers-only');
                 custom.removeAttribute('data-testid');
+                custom.removeAttribute('id');
+                custom.setAttribute('aria-checked', String(active));
 
                 const leaf = Array.from(custom.querySelectorAll('span'))
                     .find(span =>
@@ -4628,8 +5291,8 @@
             )) {
                 if (
                     child === custom ||
-                    child.getAttribute('role') === 'menuitem' ||
-                    child.querySelector('[role="menuitem"]')
+                    child.getAttribute('role')?.startsWith('menuitem') ||
+                    child.querySelector('[role^="menuitem"]')
                 ) {
                     continue;
                 }
@@ -4665,7 +5328,7 @@
     }
 
     function handleReactionSortMenuClick(event) {
-        const item = event.target?.closest?.('[role="menuitem"]');
+        const item = event.target?.closest?.('[role^="menuitem"]');
         if (!item || item.classList.contains(
             'x-reaction-followers-only'
         )) return;
@@ -4676,6 +5339,7 @@
 
     function scanArticles() {
         applyDmRecommendationVisibility();
+        applyModernXStructure();
         applyNewXUiCompatibility();
         for (const article of document.querySelectorAll('article')) {
             try {
@@ -4687,14 +5351,19 @@
         applyFollowerVisibility();
         applyFullLikeCounts();
         applyDetailedPostLikeCounts();
+        refreshFullMetricNumbers();
         ensureViewerPostButton();
         applyOwnReactionCountVisibility();
         refreshReactionCountDisplays();
+        refreshModernTimelineQuoteCounts();
+        refreshModernReactionUsers();
         applyReactionFollowersOnly();
+        refreshModernReactionUsers();
         scanRetweetMenus();
         scanReactionFollowerSortMenus();
         maybeRestoreScrollAnchor();
         ensureSettingsButton();
+        positionModernXControls();
     }
 
     let scanScheduled = false;
@@ -4782,4 +5451,5 @@
     }, 1000);
 
 
+    initializeNativeTwemoji();
 })();
