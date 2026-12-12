@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         X - Custom Extras
 // @namespace    x-custom-extras.personal
-// @version      2.0.0
+// @version      2.0.2
 // @description  Personal X extras, direct post buttons, and profile cleanup
 // @match        https://x.com/*
 // @match        https://twitter.com/*
@@ -309,6 +309,17 @@
     let modernRelayRuntime = null;
     let modernRelayCache = {main:null, at:0, source:null};
     function modernXViewerHandle() {
+        const labels=['アカウントメニュー','계정 메뉴','Account menu','账号菜单','帳戶選單'];
+        for(const label of labels){
+            const trigger=document.querySelector('button[aria-label="'+label+'"]:not(article button)');
+            const username=trigger?.querySelector('img[alt^="@"]')?.getAttribute('alt')?.match(/^@([a-z0-9_]{1,15})$/i)?.[1];
+            if(username)return username;
+        }
+        for(const label of labels){
+            const menu=document.querySelector('[role="dialog"][aria-label="'+label+'"]');
+            const avatar=menu?.querySelector('a[href] img[alt^="@"]'),username=avatar?.getAttribute('alt')?.match(/^@([a-z0-9_]{1,15})$/i)?.[1];
+            if(username){try{const link=new URL(avatar.closest('a').getAttribute('href'),location.href);if(link.origin===location.origin&&link.pathname.toLowerCase()==='/'+username.toLowerCase())return username;}catch(_){}}
+        }
         const link=document.querySelector('nav a[data-testid="AppTabBar_Profile_Link"], nav a[aria-label="プロフィール"], nav a[aria-label="프로필"], nav a[aria-label="Profile"]');
         if (!link?.getAttribute('href')) return '';
         try {return new URL(link?.getAttribute('href') || '',location.href).pathname.match(/^\/([a-z0-9_]{1,15})\/?$/i)?.[1] || '';} catch (_) {return '';}
@@ -3080,6 +3091,10 @@
             'a[href="/i/premium_sign_up"], ' +
             'a[href^="/i/premium_sign_up?"]'
         )) {
+            const upgradeNotice=link.closest('[role="status"]');
+            if(upgradeNotice?.querySelector('p')&&upgradeNotice.querySelector('use[href="#icon-verified-premium-color"],svg[data-icon="icon-verified-premium-color"]')){
+                rememberAndHide(upgradeNotice,extraHidden);continue;
+            }
             const premiumAside = link.closest(
                 'aside[role="complementary"], aside'
             );
