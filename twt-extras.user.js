@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         X - Custom Extras
 // @namespace    x-custom-extras.personal
-// @version      2.0.10
+// @version      2.0.11
 // @description  Personal X extras, direct post buttons, and profile cleanup
 // @match        https://x.com/*
 // @match        https://twitter.com/*
@@ -2545,43 +2545,20 @@
         return username;
     }
 
-    function findMobileAvatarHost(article) {
-        const avatar = isNewXUi() ? findModernPostAvatar(article) : article.querySelector(
-            '[data-testid="Tweet-User-Avatar"]'
-        );
-        if (!avatar || !avatar.parentElement) {
-            return null;
-        }
-        return avatar.parentElement.parentElement || avatar.parentElement;
-    }
-
-    function getThreadLineCenterX(article, host, avatarRect) {
-        const elements = article.querySelectorAll('div');
+    function centerMobileQuoteButton(wrapper, avatar) {
+        const host = wrapper.parentElement;
         const hostRect = host.getBoundingClientRect();
-        const avatarCenter = avatarRect.left + avatarRect.width / 2;
-        let bestCenter = null;
-        let bestDistance = 999;
-
-        for (const element of elements) {
-            const rect = element.getBoundingClientRect();
-            if (rect.width < 1 || rect.width > 4 || rect.height < 12) {
-                continue;
-            }
-            if (rect.top < avatarRect.bottom - 3) {
-                continue;
-            }
-
-            const center = rect.left + rect.width / 2;
-            const distance = Math.abs(center - avatarCenter);
-            if (distance <= 6 && distance < bestDistance) {
-                bestDistance = distance;
-                bestCenter = center;
-            }
+        const imageRect = avatar.querySelector('img')?.getBoundingClientRect();
+        const avatarRect = imageRect?.width > 0 ? imageRect : avatar.getBoundingClientRect();
+        if (!avatarRect.width || !hostRect.width || !host.offsetWidth) {
+            if (wrapper.style.visibility !== 'hidden') wrapper.style.visibility = 'hidden';
+            return;
         }
-
-        return bestCenter === null
-            ? null
-            : bestCenter - hostRect.left;
+        const scale = hostRect.width / host.offsetWidth;
+        const center = (avatarRect.left + avatarRect.width / 2 - hostRect.left) / scale;
+        const left = (Math.round((center - host.clientLeft + host.scrollLeft) * 100) / 100) + 'px';
+        if (wrapper.style.left !== left) wrapper.style.left = left;
+        if (wrapper.style.visibility) wrapper.style.removeProperty('visibility');
     }
 
     function hideGrokButton(article) {
@@ -2637,12 +2614,13 @@
     }
 
     function addMobileButtonsToArticle(article, postInfo) {
-        const avatarHost = findMobileAvatarHost(article);
         const avatar = isNewXUi() ? findModernPostAvatar(article) : article.querySelector(
             '[data-testid="Tweet-User-Avatar"]'
         );
 
-        if (!avatarHost || !avatar) {
+        const avatarParent = avatar?.parentElement;
+        const avatarHost = avatarParent?.parentElement || avatarParent;
+        if (!avatarHost) {
             return;
         }
 
@@ -2707,20 +2685,6 @@
         ) {
             if (quoteWrapper) quoteWrapper.remove();
 
-            const avatarRect = avatar.getBoundingClientRect();
-            const hostRect = avatarHost.getBoundingClientRect();
-            let centerX =
-                avatarRect.left - hostRect.left + avatarRect.width / 2;
-            const threadLineCenterX = getThreadLineCenterX(
-                article,
-                avatarHost,
-                avatarRect
-            );
-
-            if (threadLineCenterX !== null) {
-                centerX = threadLineCenterX;
-            }
-
             quoteWrapper = document.createElement('div');
             quoteWrapper.className = 'x-tweet-direct-buttons';
             quoteWrapper.dataset.mobileSlot = 'quotes';
@@ -2732,7 +2696,7 @@
                 align-items: center;
                 justify-content: center;
                 position: absolute;
-                left: ${centerX}px;
+                visibility: hidden;
                 top: 45px;
                 transform: translateX(-50%);
                 z-index: 2;
@@ -2751,6 +2715,7 @@
 
             avatarHost.appendChild(quoteWrapper);
         }
+        if (showQuotesBelowAvatar) centerMobileQuoteButton(quoteWrapper, avatar);
 
         const headerSignature = [
             postInfo.statusId,
@@ -5532,6 +5497,7 @@
         attributeFilter: ['data-href', 'data-index']
     });
 
+    window.addEventListener('resize', scheduleScan);
     scanArticles();
 
     setInterval(function () {
