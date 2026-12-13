@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         X - Custom Extras
 // @namespace    x-custom-extras.personal
-// @version      2.0.4
+// @version      2.0.6
 // @description  Personal X extras, direct post buttons, and profile cleanup
 // @match        https://x.com/*
 // @match        https://twitter.com/*
@@ -1012,8 +1012,28 @@
     (document.head || document.documentElement)
         .appendChild(reactionCountStyle);
 
+    function refreshEarlyCleanupFlags() {
+        const root=document.documentElement;
+        root.classList.toggle('x-custom-hide-extras',isEnabled(settings.hideExtras));
+        root.classList.toggle('x-extras-hide-verified',isEnabled(settings.hideExtras)&&isEnabled(settings.hideVerifiedBadge));
+        root.classList.toggle('x-extras-hide-native-quotes',isEnabled(settings.showQuotes));
+    }
+    refreshEarlyCleanupFlags();
     const newUiCleanupStyle = document.createElement('style');
     newUiCleanupStyle.textContent = `
+        html.x-custom-hide-extras [role="status"]:has(> div p):has(a[href*="/i/premium_sign_up"]):has(use[href="#icon-verified-premium-color"],svg[data-icon="icon-verified-premium-color"]) {
+            display:none!important;
+        }
+        html.x-custom-hide-extras a:is([href^="/i/premium_sign_up"],[href^="https://x.com/i/premium_sign_up"],[href^="https://twitter.com/i/premium_sign_up"]) {
+            display:none!important;
+        }
+        html.x-extras-hide-verified svg:is([data-testid="icon-verified"],[data-icon="icon-verified"]) {
+            display:none!important;
+        }
+        html.x-extras-hide-native-quotes .mt-2.flex.items-center.justify-between > a.x-link[href*="/status/"][href$="/quotes"]:has(svg[data-icon="icon-chevron-right-sm"]) {
+            display:none!important;
+        }
+
         html.x-new-ui-compat.x-custom-hide-extras aside {
             display: none !important;
         }
@@ -1070,7 +1090,7 @@
                 priority: element.style.getPropertyPriority('display')
             });
         }
-        element.style.setProperty('display', 'none', 'important');
+        if (element.style.getPropertyValue('display') !== 'none' || element.style.getPropertyPriority('display') !== 'important') element.style.setProperty('display', 'none', 'important');
     }
 
     function restoreHidden(store) {
@@ -3077,6 +3097,7 @@
     }
 
     function applyMiscVisibility() {
+        refreshEarlyCleanupFlags();
         dismissPremiumPlanPrompt();
         document.documentElement.classList.toggle(
             'x-custom-hide-extras',
@@ -5391,7 +5412,6 @@
         refreshModernTimelineQuoteCounts();
         refreshModernReactionUsers();
         applyReactionFollowersOnly();
-        refreshModernReactionUsers();
         scanRetweetMenus();
         scanReactionFollowerSortMenus();
         maybeRestoreScrollAnchor();
