@@ -106,11 +106,16 @@
         return null;
     }
     function refreshNativeAnalyticsMetrics() {
-        for (const link of document.querySelectorAll('a.x-link[href*="/status/"][href$="/quotes"]')) {
-            if (!link.querySelector('svg[data-icon="icon-chevron-right-sm"]') || !/^(?:アクティビティを表示|활동\s*(?:보기|표시)|액티비티\s*(?:보기|표시)|View activity|查看动态|查看動態|查看活动|查看活動)$/i.test(link.textContent.trim())) continue;
+        const hiddenLinks=new Set();
+        if (isEnabled(settings.showQuotes)) for (const link of document.querySelectorAll('a.x-link[href*="/status/"][href$="/quotes"]')) {
+            if (!link.querySelector('svg[data-icon="icon-chevron-right-sm"]')) continue;
             const row=link.parentElement;
-            (row?.children.length===1 && row.classList.contains('mt-2') ? row : link).setAttribute('data-x-activity-hidden','');
+            const activity=/^(?:アクティビティを表示|활동\s*(?:보기|표시)|액티비티\s*(?:보기|표시)|View activity|查看动态|查看動態|查看活动|查看活動)$/i.test(link.textContent.trim());
+            if (!activity && !row?.matches('.mt-2.flex.items-center.justify-between')) continue;
+            hiddenLinks.add(row?.children.length===1 && row.classList.contains('mt-2') ? row : link);
         }
+        for (const node of document.querySelectorAll('[data-x-activity-hidden]')) if (!hiddenLinks.has(node)) node.removeAttribute('data-x-activity-hidden');
+        for (const node of hiddenLinks) if (!node.hasAttribute('data-x-activity-hidden')) node.setAttribute('data-x-activity-hidden','');
         if (!document.getElementById('x-analytics-activity-style')) {
             const style=document.createElement('style');style.id='x-analytics-activity-style';style.textContent='[data-x-activity-hidden]{display:none!important}';(document.head || document.documentElement).appendChild(style);
         }
