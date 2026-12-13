@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         X - Custom Extras
 // @namespace    x-custom-extras.personal
-// @version      2.0.2
+// @version      2.0.3
 // @description  Personal X extras, direct post buttons, and profile cleanup
 // @match        https://x.com/*
 // @match        https://twitter.com/*
@@ -474,7 +474,7 @@
         if (!isNewXUi() || !isEnabled(settings.showReactionCounts)) return;
         const viewer=detectMobileLoginUsername();
         for (const article of document.querySelectorAll('main article[data-testid="tweet"]')) {
-            if (article.querySelector('article') || article.closest('[data-slot="embedded-tweet-frame"]')) continue;
+            if (!isModernPostArticle(article)) continue;
             const info=getPostInfo(article);if (!info) continue;
             if (isEnabled(settings.showOwnReactionCountsOnly) && (!viewer || !canShowReactionCounts(info.username,viewer))) continue;
             const counts=readModernReactionCounts(info.statusId);
@@ -518,7 +518,7 @@
             if (description) description.setAttribute('data-testid', 'UserDescription');
         }
         for (const article of main.querySelectorAll('article')) {
-            if (article.querySelector('article')) { article.removeAttribute('data-testid'); continue; }
+            if (!isModernPostArticle(article)) continue;
             if (article.closest('[data-slot="embedded-tweet-frame"]')) continue;
             const cell = article.closest('[data-navigation-stop][data-href]') || article.parentElement;
             if (!cell) continue;
@@ -707,7 +707,7 @@
         main.setAttribute('data-testid', 'primaryColumn');
 
         for (const article of main.querySelectorAll('article')) {
-            if (article.querySelector('article') || article.closest('[data-slot="embedded-tweet-frame"]')) continue;
+            if (!isModernPostArticle(article)) continue;
             article.setAttribute('data-testid', 'tweet');
 
             const cell = getNewUiStatusContainer(article);
@@ -1830,7 +1830,20 @@
         return button;
     }
 
+    function isModernPostArticle(article) {
+        if (article.closest('[data-slot="embedded-tweet-frame"]')) return false;
+        return ![...article.querySelectorAll('article')].some(child=>!child.closest('[data-slot="embedded-tweet-frame"]'));
+    }
+
+    function findModernPostAvatar(article) {
+        return [...article.querySelectorAll('a[href] img[alt^="@"]')].find(img=>!img.closest('[data-slot="embedded-tweet-frame"]'))?.closest('a') || null;
+    }
+
     function getPostInfo(article) {
+        if (isNewXUi()) {
+            const cell=article.closest('[data-navigation-stop][data-href*="/status/"]');
+            try {const path=new URL(cell?.getAttribute('data-href') || '',location.href).pathname,match=path.match(/^\/([^/]+)\/status\/(\d+)/);if(match)return {username:match[1],statusId:match[2],basePath:'/'+match[1]+'/status/'+match[2]};} catch (_) {}
+        }
         const time = article.querySelector('a[href*="/status/"] time');
         let statusLink = time || Array.from(article.querySelectorAll(
             'a[href*="/status/"]'
@@ -2329,7 +2342,7 @@
     }
 
     function findHeaderPlacement(article) {
-        const userName = article.querySelector('[data-testid="User-Name"]');
+        const userName = [...article.querySelectorAll('[data-testid="User-Name"]')].find(node=>!node.closest('[data-slot="embedded-tweet-frame"]')) || (isNewXUi() ? findModernPostAvatar(article)?.parentElement?.parentElement : null);
         const caret = article.querySelector('button[data-testid="caret"]');
 
         if (!userName || !caret) {
@@ -2375,7 +2388,7 @@
     }
 
     function findAvatarPlacement(article) {
-        const avatar = article.querySelector(
+        const avatar = isNewXUi() ? findModernPostAvatar(article) : article.querySelector(
             '[data-testid="Tweet-User-Avatar"]'
         );
 
@@ -2530,7 +2543,7 @@
     }
 
     function findMobileAvatarHost(article) {
-        const avatar = article.querySelector(
+        const avatar = isNewXUi() ? findModernPostAvatar(article) : article.querySelector(
             '[data-testid="Tweet-User-Avatar"]'
         );
         if (!avatar || !avatar.parentElement) {
@@ -2622,7 +2635,7 @@
 
     function addMobileButtonsToArticle(article, postInfo) {
         const avatarHost = findMobileAvatarHost(article);
-        const avatar = article.querySelector(
+        const avatar = isNewXUi() ? findModernPostAvatar(article) : article.querySelector(
             '[data-testid="Tweet-User-Avatar"]'
         );
 
@@ -2831,7 +2844,7 @@
 
     function addButtonsToArticle(article) {
         if (isNewXUi() && /^\/notifications(?:\/|$)/.test(location.pathname)) return;
-        if (isNewXUi() && (article.querySelector('article') || article.closest('[data-slot="embedded-tweet-frame"]'))) return;
+        if (isNewXUi() && !isModernPostArticle(article)) return;
         if (isEnabled(settings.hideExtras)) {
             hideGrokButton(article);
         }
