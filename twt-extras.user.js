@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         X - Custom Extras
 // @namespace    x-custom-extras.personal
-// @version      2.0.3
+// @version      2.0.4
 // @description  Personal X extras, direct post buttons, and profile cleanup
 // @match        https://x.com/*
 // @match        https://twitter.com/*
@@ -2782,7 +2782,7 @@
         placement.host.style.flexWrap = 'nowrap';
         placement.nameSection.style.minWidth = '0';
         placement.nameSection.style.flex = '1 1 0';
-        placement.nameSection.style.overflow = 'hidden';
+        placement.nameSection.style.overflow = isNewXUi() ? 'visible' : 'hidden';
         placement.actionSection.style.flex = '0 0 auto';
 
         const userName = placement.nameSection.querySelector(
@@ -2790,7 +2790,7 @@
         );
         if (userName) {
             userName.style.whiteSpace = 'nowrap';
-            userName.style.overflow = 'hidden';
+            userName.style.overflow = isNewXUi() ? 'visible' : 'hidden';
             userName.style.maxWidth = '100%';
         }
 
