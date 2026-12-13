@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         X - Custom Extras
 // @namespace    x-custom-extras.personal
-// @version      2.0.11
+// @version      2.0.16
 // @description  Personal X extras, direct post buttons, and profile cleanup
 // @match        https://x.com/*
 // @match        https://twitter.com/*
@@ -265,7 +265,7 @@
             virtualizer.__xCustomRowMeasurements=meta;return meta;
         } catch (_) {return null;}
     }
-    function updateNativeRowSizes(list, selector) {
+    function updateNativeRowSizes(list, selector, rowSelector) {
         if (!list?.isConnected) return false;
         const previous=nativeRowLayouts.get(list) || new Set();
         const hidden=new Set(),changes=[];
@@ -285,7 +285,7 @@
         for (const row of list.children) {
             if (!row.matches('li[data-index]')) continue;
             const content=[...row.children].filter(child=>child.tagName!=='TEMPLATE');
-            const isHidden=content.length>0 && content.every(child=>child.matches(selector) || (!child.hasAttribute('data-href') && child.children.length===1 && child.firstElementChild.matches(selector)));
+            const isHidden=rowSelector ? row.matches(rowSelector) : content.length>0 && content.every(child=>child.matches(selector) || (!child.hasAttribute('data-href') && child.children.length===1 && child.firstElementChild.matches(selector)));
             if (isHidden) {hidden.add(row);if (!row.hasAttribute('data-x-native-collapsed')) row.setAttribute('data-x-native-collapsed','');}
             else if (row.hasAttribute('data-x-native-collapsed')) row.removeAttribute('data-x-native-collapsed');
             if (!virtualizer) continue;
@@ -772,6 +772,8 @@
         return true;
     }
 
+    const conversationReplyTargets = new Map();
+
     function scanNewUiReactionCounts(root) {
         const stack = [root];
         const visited = new WeakSet();
@@ -793,6 +795,15 @@
                 if (statusId && /^\d+$/.test(statusId)) {
                     rememberReactionCounts(statusId, value);
                     rememberReactionCounts(statusId, legacy);
+                    const username = legacy.in_reply_to_screen_name;
+                    const relatedPost = value.reply_to_results?.result || value.reply_to_results;
+                    const parentId = legacy.in_reply_to_status_id_str || relatedPost?.rest_id;
+                    if (username || parentId) {
+                        conversationReplyTargets.set(statusId, {username, parentId});
+                        if (conversationReplyTargets.size > 4096) {
+                            conversationReplyTargets.delete(conversationReplyTargets.keys().next().value);
+                        }
+                    }
                 }
             } catch (e) {}
 
@@ -3944,6 +3955,7 @@
                 accountId: 'アカウントID',
                 showFullLikeCounts: 'リツイート・いいね数を全桁表示',
                 hideOtherPostReplies: '他の人のポストへの返信を非表示',
+                hiddenRepliesNote: '返信を非表示中 - Custom Extras',
                 hideFollowerCount: 'フォロワー数を非表示',
                 showOwnFollowerCountOnly: '└ 自分のフォロワー数だけ表示',
                 hideFollowerLink: '└ 一覧リンクも非表示',
@@ -3971,6 +3983,7 @@
                 accountId: 'Account ID',
                 showFullLikeCounts: 'Show full repost and like counts',
                 hideOtherPostReplies: 'Hide replies to other people’s posts',
+                hiddenRepliesNote: 'Replies are hidden - Custom Extras',
                 hideFollowerCount: 'Hide follower count',
                 showOwnFollowerCountOnly: '└ Show only my follower count',
                 hideFollowerLink: '└ Hide follower list link too',
@@ -3998,6 +4011,7 @@
                 accountId: '계정 ID',
                 showFullLikeCounts: '리트윗·좋아요 전체 수치 표시',
                 hideOtherPostReplies: '다른 사람 게시물에 달린 답글 숨기기',
+                hiddenRepliesNote: '답글 비표시 중 - Custom Extras',
                 hideFollowerCount: '팔로워 숫자 비표시',
                 showOwnFollowerCountOnly: '└ 내 팔로워 수만 표시',
                 hideFollowerLink: '└ 목록 링크도 비표시',
@@ -4025,6 +4039,7 @@
                 accountId: '账号 ID',
                 showFullLikeCounts: '显示完整转发和点赞数',
                 hideOtherPostReplies: '隐藏他人帖子下的回复',
+                hiddenRepliesNote: '回复已隐藏 - Custom Extras',
                 hideFollowerCount: '隐藏粉丝数',
                 showOwnFollowerCountOnly: '└ 仅显示自己的粉丝数',
                 hideFollowerLink: '└ 同时隐藏列表链接',
@@ -4052,6 +4067,7 @@
                 accountId: '帳號 ID',
                 showFullLikeCounts: '顯示完整轉發和按讚數',
                 hideOtherPostReplies: '隱藏他人貼文下的回覆',
+                hiddenRepliesNote: '回覆已隱藏 - Custom Extras',
                 hideFollowerCount: '隱藏追蹤者人數',
                 showOwnFollowerCountOnly: '└ 僅顯示自己的追蹤者人數',
                 hideFollowerLink: '└ 同時隱藏列表連結',
@@ -5335,11 +5351,68 @@
     }
 
     const conversationBoundaries = new WeakMap();
-    let clippedConversation = null;
+    const hiddenReplyRowSelector = '[data-x-extras-reply-row]';
+    const hiddenReplyCellSelector = '[data-x-extras-reply-cell]';
+    let filteredConversation = null;
+    const departingConversations = new Set();
+
+    function firstConversationReplyTarget(article, statusId, authors) {
+        const cached = conversationReplyTargets.get(statusId);
+        const record = modernXTweetRecord(statusId);
+        const fields = modernXRecord(modernXRecordField(record, ['legacy'])) || record;
+        const username = modernXRecordField(fields, ['in_reply_to_screen_name', 'inReplyToScreenName']) || cached?.username;
+        if (username) return String(username).toLowerCase();
+        const replyResult = modernXRecord(modernXRecordField(record, ['reply_to_results']));
+        const parent = modernXRecord(modernXRecordField(replyResult, ['result'])) || replyResult;
+        const parentId = modernXRecordField(parent, ['rest_id']) ||
+            modernXRecordField(fields, ['in_reply_to_status_id_str', 'inReplyToStatusId']) || cached?.parentId;
+        const parentAuthor = authors.get(String(parentId || ''));
+        if (parentAuthor) return parentAuthor;
+
+        const parentRecord = parent || (parentId && modernXTweetRecord(String(parentId)));
+        const parentCore = modernXRecord(modernXRecordField(parentRecord, ['core']));
+        const userResult = modernXRecord(modernXRecordField(parentCore, ['user_results']));
+        const user = modernXRecord(modernXRecordField(userResult, ['result']));
+        const userCore = modernXRecord(modernXRecordField(user, ['core', 'legacy']));
+        const parentName = modernXRecordField(userCore, ['screen_name']);
+        if (parentName) return String(parentName).toLowerCase();
+
+        const context = Array.from(article.querySelectorAll('[data-x-reply-context], [id$="-reply"], div')).find(node =>
+            !node.closest('[data-slot="embedded-tweet-frame"], [data-testid="tweetText"]') &&
+            (node.matches('[data-x-reply-context], [id$="-reply"]') ||
+                /^(?:返信先|Replying to|답글을 받는 사람|답글 대상|回复给|回覆給|回复|回覆)(?:\s|[:：]|$)/i.test(node.firstChild?.nodeValue?.trim() || ''))
+        );
+        return context?.textContent.match(/@([a-z0-9_]{1,15})(?![a-z0-9_])/i)?.[1]?.toLowerCase() || '';
+    }
+
+    function clearConversationReplyFilter(list) {
+        for (const row of list.querySelectorAll(hiddenReplyRowSelector)) {
+            row.removeAttribute('data-x-extras-reply-row');
+            if (!list.isConnected) row.removeAttribute('data-x-native-collapsed');
+        }
+        for (const cell of list.querySelectorAll(hiddenReplyCellSelector)) cell.removeAttribute('data-x-extras-reply-cell');
+        list.querySelector('[data-x-extras-hidden-replies-note]')?.remove();
+        list.removeAttribute('data-x-extras-legacy-conversation');
+        if (list.tagName === 'UL') updateNativeRowSizes(list, null, hiddenReplyRowSelector);
+    }
+
+    function findLegacyReplyList(statusId) {
+        if (filteredConversation?.isConnected && filteredConversation.tagName !== 'UL' &&
+            conversationBoundaries.get(filteredConversation)?.statusId === statusId) return filteredConversation;
+        for (const article of document.querySelectorAll(
+            'main [data-testid="primaryColumn"] section[role="region"] article[data-testid="tweet"]'
+        )) {
+            if (!isModernPostArticle(article) || getPostInfo(article)?.statusId !== statusId) continue;
+            const row = article.closest('[data-testid="cellInnerDiv"]');
+            const list = row?.parentElement;
+            if (row?.style.position === 'absolute' && list?.style.position === 'relative') return list;
+        }
+        return null;
+    }
 
     function applyOtherPostReplyVisibility(early = false) {
         const enabled = isEnabled(settings.hideOtherPostReplies);
-        if (early && !enabled && !clippedConversation) return;
+        if (early && !enabled && !filteredConversation && !departingConversations.size) return;
         const status = location.pathname.match(/^\/([a-z0-9_]{1,15})\/status\/(\d+)\/?$/i);
         let list = null;
         if (status) {
@@ -5350,51 +5423,113 @@
                 discoverModernTimelines(timelineId);
                 list = document.querySelector(selector);
             }
+            if (!list && !isNewXUi()) list = findLegacyReplyList(status[2]);
         }
         const viewer = list && detectMobileLoginUsername();
-        const otherPost = viewer && status[1].toLowerCase() !== viewer.toLowerCase();
-        const hide = otherPost && enabled;
-        if (clippedConversation && (!hide || clippedConversation !== list)) {
-            clippedConversation.removeAttribute('data-x-extras-replies-clipped');
-            clippedConversation.style.removeProperty('--x-extras-conversation-end');
-            for (const row of clippedConversation.children) row.removeAttribute('data-x-extras-reply-row');
-            clippedConversation = null;
+        if (filteredConversation && (!enabled || filteredConversation !== list)) {
+            departingConversations.add(filteredConversation);
+            filteredConversation = null;
         }
-        if (!otherPost) return;
+        for (const departing of departingConversations) {
+            if (enabled && departing.isConnected && departing !== list) continue;
+            departingConversations.delete(departing);
+            if (enabled && departing === list) filteredConversation = list;
+            else clearConversationReplyFilter(departing);
+        }
+        if (!viewer || (!enabled && conversationBoundaries.get(list)?.statusId === status[2])) return;
 
-        const rows = list.querySelectorAll(':scope > li[data-index]');
-        const focused = Array.from(rows).find(row =>
-            Array.from(row.querySelectorAll('article[data-testid="tweet"]')).some(article =>
-                !article.closest('[data-slot="embedded-tweet-frame"]') &&
-                getPostInfo(article)?.statusId === status[2]
-            )
-        );
         let boundary = conversationBoundaries.get(list);
-        if (focused) {
-            const bottom = focused.getBoundingClientRect().bottom - list.getBoundingClientRect().top;
-            if (bottom > 0) {
-                boundary = {statusId: status[2], index: Number(focused.dataset.index), bottom};
-                conversationBoundaries.set(list, boundary);
-            }
+        const authors = new Map();
+        const modern = list.tagName === 'UL';
+        const rowSelector = modern ? ':scope > li[data-index]' : ':scope > [data-testid="cellInnerDiv"]';
+        const rows = Array.from(list.querySelectorAll(rowSelector), (row, position) => {
+            const posts = Array.from(row.querySelectorAll('article[data-testid="tweet"]'))
+                .filter(isModernPostArticle)
+                .map(article => {
+                    const info = getPostInfo(article);
+                    if (info) authors.set(info.statusId, info.username.toLowerCase());
+                    return {article, info};
+                });
+            const offset = row.style.transform.match(/translateY\((-?[\d.]+)px\)/)?.[1];
+            const index = modern ? Number(row.dataset.index) : Number(offset ?? position);
+            return {row, index, posts};
+        });
+        const focused = rows.find(({posts}) => posts.some(({info}) => info?.statusId === status[2]));
+        const focalAuthor = authors.get(status[2]);
+        if (focused && focalAuthor) {
+            boundary = {statusId: status[2], index: focused.index, author: focalAuthor};
+            conversationBoundaries.set(list, boundary);
         }
-        if (!hide || boundary?.statusId !== status[2]) return;
+        if (!enabled || boundary?.statusId !== status[2] || boundary.author === viewer.toLowerCase()) {
+            if (filteredConversation === list) {
+                clearConversationReplyFilter(list);
+                filteredConversation = null;
+            }
+            return;
+        }
+        authors.set(status[2], boundary.author);
 
         if (!document.getElementById('x-extras-conversation-style')) {
             const style = document.createElement('style');
             style.id = 'x-extras-conversation-style';
-            style.textContent = '[data-x-extras-replies-clipped]{max-height:var(--x-extras-conversation-end)!important;overflow:clip!important}' +
-                '[data-x-extras-replies-clipped] > [data-x-extras-reply-row]{visibility:hidden!important;pointer-events:none!important}';
+            style.textContent = hiddenReplyRowSelector + '{visibility:hidden!important;pointer-events:none!important}' +
+                hiddenReplyCellSelector + '{display:none!important}' +
+                '[data-x-extras-hidden-replies-note]{padding:10px 16px;text-align:center;font-size:12px;line-height:1.4;opacity:.65}' +
+                '[data-x-extras-legacy-conversation] > ' + hiddenReplyRowSelector +
+                '{height:0!important;min-height:0!important;overflow:hidden!important}';
             (document.head || document.documentElement).appendChild(style);
         }
-        const height = Math.ceil(boundary.bottom) + 'px';
-        if (list.style.getPropertyValue('--x-extras-conversation-end') !== height) {
-            list.style.setProperty('--x-extras-conversation-end', height);
+        list.toggleAttribute('data-x-extras-legacy-conversation', !modern);
+        const hiddenCells = new Set();
+        let previousPostRowHidden = false;
+        let hasHiddenReplies = false;
+        for (const {row, index, posts} of rows) {
+            const focalPosition = index === boundary.index
+                ? posts.findIndex(({info}) => info?.statusId === status[2]) : -1;
+            const replies = posts.filter(({article, info}, position) =>
+                info && (index > boundary.index || (focalPosition >= 0 && position > focalPosition)) &&
+                (info.username.toLowerCase() !== boundary.author ||
+                    firstConversationReplyTarget(article, info.statusId, authors) !== boundary.author)
+            );
+            const hiddenPostRow = replies.length > 0 && replies.length === posts.length;
+            const orphanedControl = posts.length === 0 && previousPostRowHidden &&
+                Array.from(row.querySelectorAll('button, [role="button"], a')).some(control =>
+                    /^(?:답글\s*(?:더\s*)?보기|(?:さらに)?返信を(?:もっと)?(?:表示|見る)|show (?:more )?repl(?:y|ies)|(?:查看更多|查看|顯示更多|查看更?多?)回[复覆]|(?:查看|顯示)回[复覆])$/i
+                        .test(control.textContent.trim())
+                );
+            const hideRow = hiddenPostRow || orphanedControl;
+            if (posts.length) previousPostRowHidden = hiddenPostRow;
+            hasHiddenReplies ||= replies.length > 0;
+            row.toggleAttribute('data-x-extras-reply-row', hideRow);
+            if (!hideRow) for (const {article} of replies) {
+                const cell = article.closest('[data-navigation-stop][data-href]');
+                const sharesCell = cell && posts.some(post => post.article !== article && cell.contains(post.article));
+                hiddenCells.add(cell && row.contains(cell) && !sharesCell ? cell : article);
+            }
         }
-        for (const row of rows) {
-            row.toggleAttribute('data-x-extras-reply-row', Number(row.dataset.index) > boundary.index);
+        for (const cell of list.querySelectorAll(hiddenReplyCellSelector)) {
+            if (!hiddenCells.has(cell)) cell.removeAttribute('data-x-extras-reply-cell');
         }
-        list.toggleAttribute('data-x-extras-replies-clipped', true);
-        clippedConversation = list;
+        for (const cell of hiddenCells) cell.toggleAttribute('data-x-extras-reply-cell', true);
+        let note = list.querySelector('[data-x-extras-hidden-replies-note]');
+        if (note && (!hasHiddenReplies || note.parentElement !== focused?.row)) {
+            note.remove();
+            note = null;
+        }
+        if (hasHiddenReplies && focused) {
+            if (!note) {
+                note = document.createElement('div');
+                note.setAttribute('data-x-extras-hidden-replies-note', '');
+                focused.row.appendChild(note);
+            }
+            const message = getSettingsText().hiddenRepliesNote;
+            if (note.textContent !== message) note.textContent = message;
+        }
+        filteredConversation = list;
+        if (modern && !early) {
+            ensureNativeRowStyle();
+            updateNativeRowSizes(list, null, hiddenReplyRowSelector);
+        }
     }
 
     function scanArticles() {
@@ -5403,7 +5538,7 @@
         applyNewXUiCompatibility();
         applyOtherPostReplyVisibility();
         for (const article of document.querySelectorAll('article')) {
-            if (article.closest('[data-x-extras-reply-row]')) continue;
+            if (article.closest(hiddenReplyRowSelector + ', ' + hiddenReplyCellSelector)) continue;
             try {
                 addButtonsToArticle(article);
             } catch (e) {
@@ -5494,7 +5629,7 @@
         childList: true,
         subtree: true,
         attributes: true,
-        attributeFilter: ['data-href', 'data-index']
+        attributeFilter: ['data-href', 'data-index', 'href']
     });
 
     window.addEventListener('resize', scheduleScan);
