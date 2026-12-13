@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         X - Custom Extras
 // @namespace    x-custom-extras.personal
-// @version      2.0.6
+// @version      2.0.10
 // @description  Personal X extras, direct post buttons, and profile cleanup
 // @match        https://x.com/*
 // @match        https://twitter.com/*
@@ -237,11 +237,11 @@
         return Boolean(viewer);
     }
 
-    function discoverModernTimelines() {
+    function discoverModernTimelines(expectedId) {
         for (const root of document.querySelectorAll('main div[style*="overflow-anchor:"]')) {
             if (!root.querySelector(':scope > ul') || root.hasAttribute('data-cpft-timeline')) continue;
             const id=modernXProps(root,props=>typeof props.timelineId==='string' && props.timelineId.startsWith('urt:') ? props.timelineId : null,55);
-            if (id) root.setAttribute('data-cpft-timeline',id);
+            if (id && (!expectedId || id === expectedId)) root.setAttribute('data-cpft-timeline',id);
         }
     }
     function modernXRouterNavigate(pathname, search='') {
@@ -397,55 +397,6 @@
         }
         return Object.keys(result).length ? result : null;
     }
-    function compactModernRows(list, hiddenSelector, active = true) {
-        if (!list) return;
-        const key = '__xModernCompactRows';
-        let state = list[key];
-        const rows = [...list.children].filter(row => row.matches('li[data-index]'));
-        if (!rows.length) return;
-        if (!document.getElementById('x-modern-zero-row-style')) {
-            const style=document.createElement('style');style.id='x-modern-zero-row-style';
-            style.textContent='[data-x-modern-zero-row]{height:1px!important;min-height:1px!important;max-height:1px!important;overflow:hidden!important}';
-            (document.head || document.documentElement).appendChild(style);
-        }
-        if (!state) state = list[key] = {hidden: new Map(), original: new Map(), baseHeight: list.style.height, appliedHeight: '', scope: location.pathname};
-        if (state.scope !== location.pathname) {state.hidden.clear();state.scope=location.pathname;}
-        const nativeChanged=Boolean(state.appliedHeight && list.style.height!==state.appliedHeight);
-        if (list.style.height !== state.appliedHeight) state.baseHeight = list.style.height;
-        const info = rows.map(row => ({row, index: Number(row.dataset.index), offset: Number(row.style.transform.match(/translateY\(([-\d.]+)px\)/)?.[1] || 0)})).sort((a,b) => a.index-b.index);
-        for (let i=0;i<info.length;i++) {
-            const item=info[i], next=info[i+1];
-            const cells=[...item.row.querySelectorAll('[data-testid="cellInnerDiv"], [data-testid="UserCell"]')].filter(cell=>!cell.parentElement?.closest('[data-testid="cellInnerDiv"], [data-testid="UserCell"]'));
-            const hidden=active && (item.row.matches(hiddenSelector) || (cells.length ? cells.every(cell=>cell.matches(hiddenSelector)) : Boolean(item.row.querySelector(hiddenSelector))));
-            if (!hidden) {item.row.removeAttribute('data-x-modern-zero-row');state.hidden.delete(item.index);continue;}
-            const previous=state.hidden.get(item.index);
-            let height=next && next.index===item.index+1 ? Math.max(0,next.offset-item.offset) : item.row.getBoundingClientRect().height;
-            if (!(next && next.index===item.index+1) && !nativeChanged && previous?.nativeHeight>1) height=previous.nativeHeight;
-            if (!(height>0) && !(next && next.index===item.index+1)) height=item.row.__xModernMeasuredHeight || 0;
-            state.hidden.set(item.index,{height:Math.max(0,height-1),nativeHeight:height,offset:item.offset});
-            item.row.setAttribute('data-x-modern-zero-row','');
-        }
-        if (!active) state.hidden.clear();
-        for (const item of info) {
-            const row=item.row;
-            if (!state.original.has(row)) state.original.set(row,{value:row.style.getPropertyValue('translate'),priority:row.style.getPropertyPriority('translate')});
-            const delta=[...state.hidden].reduce((sum,[index,value]) => sum+(index<item.index ? value.height : 0),0);
-            if (delta>0) {
-                const value='0px '+(-delta)+'px';
-                if (row.style.getPropertyValue('translate')!==value) row.style.setProperty('translate',value,'important');
-            } else {
-                const old=state.original.get(row);
-                if (old.value) row.style.setProperty('translate',old.value,old.priority);
-                else if (row.style.getPropertyValue('translate')) row.style.removeProperty('translate');
-            }
-        }
-        const total=[...state.hidden.values()].reduce((sum,item)=>sum+item.height,0);
-        const base=Number.parseFloat(state.baseHeight);
-        const height=Number.isFinite(base) && total>0 ? Math.max(0,base-total)+'px' : state.baseHeight;
-        if (list.style.height!==height) list.style.height=height;
-        state.appliedHeight=height;
-        for (const row of state.original.keys()) if (!row.isConnected) state.original.delete(row);
-    }
     function readModernReactionCounts(statusId) {
         if (!isNewXUi()) return null;
         const counts=modernXStats(statusId);
@@ -481,9 +432,9 @@
         for (const article of document.querySelectorAll('main article[data-testid="tweet"]')) {
             if (!isModernPostArticle(article)) continue;
             const info=getPostInfo(article);if (!info) continue;
-            if (isEnabled(settings.showOwnReactionCountsOnly) && (!viewer || !canShowReactionCounts(info.username,viewer))) continue;
+            if (!canShowReactionCounts(info.username, viewer)) continue;
             const counts=readModernReactionCounts(info.statusId);
-            if (counts) updateQuoteCountForButton(article.querySelector('button[data-testid="retweet"], button[data-testid="unretweet"]'),info.statusId,counts.quotes);
+            if (counts) updateQuoteCountForButton(article.querySelector('button[data-testid="retweet"], button[data-testid="unretweet"]'),info.statusId,counts.quotes,counts.reposts);
         }
     }
 
@@ -614,11 +565,13 @@
         showReactionCounts: 'O',
         showViewerPostButton: 'O',
         enableMediaThumbnailShortcut: 'O',
+        hideReactionCounts: 'O',
         showOwnReactionCountsOnly: 'O',
         showFullLikeCounts: 'O',
         reactionCountExceptions: [],
         language: 'J',
         colorTheme: 5,
+        hideOtherPostReplies: 'X',
         hideFollowerCount: 'X',
         showOwnFollowerCountOnly: 'X',
         hideOwnFollowerCount: 'X',
@@ -628,15 +581,19 @@
     function normalizeSettings(value) {
         const source = value && typeof value === 'object' ? value : {};
         const result = Object.assign({}, DEFAULT_SETTINGS, source);
+        if (!Object.hasOwn(source, 'hideReactionCounts')) {
+            result.hideReactionCounts = source.showOwnReactionCountsOnly === 'X' ? 'X' : 'O';
+            result.showOwnReactionCountsOnly = DEFAULT_SETTINGS.showOwnReactionCountsOnly;
+        }
         for (const key of [
             'hideExtras', 'hideVerifiedBadge',
             'showAnalytics', 'showLikes', 'showQuotes',
             'showReactionCounts',
             'showViewerPostButton',
             'enableMediaThumbnailShortcut',
-            'showOwnReactionCountsOnly',
+            'hideReactionCounts', 'showOwnReactionCountsOnly',
             'showFullLikeCounts',
-            'hideFollowerCount', 'showOwnFollowerCountOnly', 'hideOwnFollowerCount', 'hideFollowerLink'
+            'hideOtherPostReplies', 'hideFollowerCount', 'showOwnFollowerCountOnly', 'hideOwnFollowerCount', 'hideFollowerLink'
         ]) {
             result[key] = result[key] === 'X' ? 'X' : 'O';
         }
@@ -1342,6 +1299,25 @@
         }
 
         if (
+            event.code === 'KeyH' && mediaThumbnailDetailKeyDown &&
+            !event.repeat && !event.isComposing &&
+            !event.ctrlKey && !event.metaKey && !event.altKey
+        ) {
+            event.preventDefault();
+            event.stopImmediatePropagation();
+            const value = isEnabled(settings.hideOtherPostReplies) ? 'X' : 'O';
+            settings.hideOtherPostReplies = value;
+            saveSettings(Object.assign(loadSettings(), {hideOtherPostReplies: value}));
+            if (settingsPreview) settingsPreview.hideOtherPostReplies = value;
+            const checkbox = document.querySelector(
+                '.x-extras-settings-popup input[data-setting="hideOtherPostReplies"]'
+            );
+            if (checkbox) checkbox.checked = isEnabled(value);
+            scanArticles();
+            return;
+        }
+
+        if (
             event.code === 'KeyG' && mediaThumbnailDetailKeyDown &&
             !event.repeat && !event.isComposing &&
             !event.ctrlKey && !event.metaKey && !event.altKey
@@ -1368,6 +1344,7 @@
 
         if (
             event.code === 'KeyF' &&
+            isEnabled(settings.hideReactionCounts) &&
             mediaThumbnailDetailKeyDown &&
             !event.repeat
         ) {
@@ -1592,6 +1569,7 @@
         if (!/\/status\/\d+\/quotes\/?$/.test(location.pathname)) {
             quotesOpenedByScript = false;
         }
+        applyOtherPostReplyVisibility(true);
         setTimeout(maybeRestoreScrollAnchor, 0);
     });
 
@@ -3661,7 +3639,9 @@
 
     function canShowReactionCounts(username, loggedInUsername) {
         const normalized = String(username || '').toLowerCase();
-        if (normalized === String(loggedInUsername || '').toLowerCase()) {
+        if (!isEnabled(settings.hideReactionCounts)) return true;
+        if (loggedInUsername && isEnabled(settings.showOwnReactionCountsOnly) &&
+            normalized === loggedInUsername.toLowerCase()) {
             return true;
         }
         return settings.reactionCountExceptions.some(function (item) {
@@ -3670,7 +3650,7 @@
     }
 
     function applyOwnReactionCountVisibility() {
-        if (!isEnabled(settings.showOwnReactionCountsOnly)) {
+        if (!isEnabled(settings.hideReactionCounts)) {
             restoreHidden(reactionCountHidden);
             return;
         }
@@ -3680,67 +3660,32 @@
         }
 
         const loggedInUsername = detectMobileLoginUsername();
-        if (!loggedInUsername) {
-            restoreHidden(reactionCountHidden);
-            return;
+        const countSelector = [
+            'button[data-testid="reply"]',
+            'button[data-testid="retweet"]',
+            'button[data-testid="unretweet"]',
+            'button[data-testid="like"]',
+            'button[data-testid="unlike"]'
+        ].map(selector => selector + ' :is(' +
+            '[data-testid="app-text-transition-container"], .x-quote-count-after-retweet)'
+        ).join(',');
+        function applyVisibility(container, username) {
+            const show = canShowReactionCounts(username, loggedInUsername);
+            for (const count of container.querySelectorAll(countSelector)) {
+                if (container.matches('article') && count.closest('article') !== container) continue;
+                if (show) restoreReactionCount(count);
+                else rememberAndHide(count, reactionCountHidden);
+            }
         }
 
         for (const article of document.querySelectorAll('article')) {
             const postInfo = getPostInfo(article);
-            if (!postInfo) continue;
-
-            const isOwnPost = canShowReactionCounts(
-                postInfo.username,
-                loggedInUsername
-            );
-
-            for (const button of article.querySelectorAll(
-                'button[data-testid="reply"], ' +
-                'button[data-testid="retweet"], ' +
-                'button[data-testid="unretweet"], ' +
-                'button[data-testid="like"], ' +
-                'button[data-testid="unlike"]'
-            )) {
-                const count = button.querySelector(
-                    '[data-testid="app-text-transition-container"]'
-                );
-                if (!count) continue;
-
-                if (isOwnPost) {
-                    restoreReactionCount(count);
-                } else {
-                    rememberAndHide(count, reactionCountHidden);
-                }
-            }
+            if (postInfo) applyVisibility(article, postInfo.username);
         }
 
         const viewer = getMediaViewerContext();
         if (viewer) {
-            const isOwnViewerPost = canShowReactionCounts(
-                viewer.username,
-                loggedInUsername
-            );
-
-            for (const group of viewer.groups) {
-                for (const button of group.querySelectorAll(
-                    'button[data-testid="reply"], ' +
-                    'button[data-testid="retweet"], ' +
-                    'button[data-testid="unretweet"], ' +
-                    'button[data-testid="like"], ' +
-                    'button[data-testid="unlike"]'
-                )) {
-                    const count = button.querySelector(
-                        '[data-testid="app-text-transition-container"]'
-                    );
-                    if (!count) continue;
-
-                    if (isOwnViewerPost) {
-                        restoreReactionCount(count);
-                    } else {
-                        rememberAndHide(count, reactionCountHidden);
-                    }
-                }
-            }
+            for (const group of viewer.groups) applyVisibility(group, viewer.username);
         }
     }
 
@@ -3765,7 +3710,8 @@
     function updateQuoteCountForButton(
         button,
         statusId,
-        quoteCount
+        quoteCount,
+        repostCount
     ) {
         if (!button) return false;
 
@@ -3790,7 +3736,11 @@
         }
 
         countHost.classList.add('x-quote-count-host');
-        const stacked = Boolean(
+        const displayedReposts = fullMetricInteger(transition.textContent);
+        const totalReposts = repostCount ??
+            fullMetricInteger(button.getAttribute('aria-label')) ??
+            displayedReposts;
+        const stacked = (isMobileMode() && totalReposts >= 10000) || Boolean(
             button.closest('#cpftFocusedTweetActionBar') &&
             /\/status\/\d+\/(?:photo|video)\/\d+\/?$/.test(
                 location.pathname
@@ -3852,8 +3802,6 @@
 
         const loggedInUsername = detectMobileLoginUsername();
         if (
-            isEnabled(settings.showOwnReactionCountsOnly) &&
-            loggedInUsername &&
             !canShowReactionCounts(match[1], loggedInUsername)
         ) {
             removeReactionCountDisplays();
@@ -3987,7 +3935,8 @@
             updateQuoteCountForButton(
                 button,
                 statusId,
-                counts.quotes
+                counts.quotes,
+                counts.reposts
             );
             break;
         }
@@ -4002,7 +3951,8 @@
                 updateQuoteCountForButton(
                     button,
                     statusId,
-                    counts.quotes
+                    counts.quotes,
+                    counts.reposts
                 );
             }
         }
@@ -4021,12 +3971,14 @@
                 viewerPostAction: 'メディアビューアーを閉じる',
                 enableMediaThumbnailShortcut: 'メディアタブ用 ショートカット',
                 mediaThumbnailShortcutNote: '【D+サムネをクリック】：詳細ページを表示',
-                showOwnReactionCountsOnly: '自分のポストのみ反応数を表示',
+                hideReactionCounts: 'ポストの反応数を非表示',
+                showOwnReactionCountsOnly: '└ 自分のポストのみ反応数を表示',
                 reactionCountExceptions: '└ 非表示の対象外アカウント',
                 register: '登録',
                 exceptionTitle: '対象外アカウント',
                 accountId: 'アカウントID',
-                showFullLikeCounts: '分析：いいね数を全桁表示',
+                showFullLikeCounts: 'リツイート・いいね数を全桁表示',
+                hideOtherPostReplies: '他の人のポストへの返信を非表示',
                 hideFollowerCount: 'フォロワー数を非表示',
                 showOwnFollowerCountOnly: '└ 自分のフォロワー数だけ表示',
                 hideFollowerLink: '└ 一覧リンクも非表示',
@@ -4046,12 +3998,14 @@
                 viewerPostAction: 'Close media viewer',
                 enableMediaThumbnailShortcut: 'Shortcut for the Media tab',
                 mediaThumbnailShortcutNote: '【D+thumbnail click】: Open post details',
-                showOwnReactionCountsOnly: 'Show own-post reaction counts',
+                hideReactionCounts: 'Hide post reaction counts',
+                showOwnReactionCountsOnly: '└ Show own-post reaction counts',
                 reactionCountExceptions: '└ Account exceptions',
                 register: 'Add',
                 exceptionTitle: 'Accounts with counts',
                 accountId: 'Account ID',
-                showFullLikeCounts: 'Analytics: Show full like count',
+                showFullLikeCounts: 'Show full repost and like counts',
+                hideOtherPostReplies: 'Hide replies to other people’s posts',
                 hideFollowerCount: 'Hide follower count',
                 showOwnFollowerCountOnly: '└ Show only my follower count',
                 hideFollowerLink: '└ Hide follower list link too',
@@ -4071,12 +4025,14 @@
                 viewerPostAction: '미디어 뷰어 닫기',
                 enableMediaThumbnailShortcut: '미디어탭용 단축키 활성화',
                 mediaThumbnailShortcutNote: '【D+섬네일 클릭】：상세 페이지 표시',
-                showOwnReactionCountsOnly: '본인 글에만 반응 수치 표시',
+                hideReactionCounts: '게시물 반응 수 숨기기',
+                showOwnReactionCountsOnly: '└ 본인 글에만 반응 수치 표시',
                 reactionCountExceptions: '└ 비표시 예외 계정',
                 register: '등록',
                 exceptionTitle: '예외 계정 등록',
                 accountId: '계정 ID',
-                showFullLikeCounts: '통계 : 좋아요 전체 수치 표시',
+                showFullLikeCounts: '리트윗·좋아요 전체 수치 표시',
+                hideOtherPostReplies: '다른 사람 게시물에 달린 답글 숨기기',
                 hideFollowerCount: '팔로워 숫자 비표시',
                 showOwnFollowerCountOnly: '└ 내 팔로워 수만 표시',
                 hideFollowerLink: '└ 목록 링크도 비표시',
@@ -4096,12 +4052,14 @@
                 viewerPostAction: '关闭媒体查看器',
                 enableMediaThumbnailShortcut: '媒体标签页内快捷操作',
                 mediaThumbnailShortcutNote: '【D＋点击缩略图】：打开帖子详情',
-                showOwnReactionCountsOnly: '仅在自己的帖子显示互动数',
+                hideReactionCounts: '隐藏帖子互动数',
+                showOwnReactionCountsOnly: '└ 仅在自己的帖子显示互动数',
                 reactionCountExceptions: '└ 不隐藏的例外账号',
                 register: '添加',
                 exceptionTitle: '例外账号',
                 accountId: '账号 ID',
-                showFullLikeCounts: '数据分析：显示完整点赞数',
+                showFullLikeCounts: '显示完整转发和点赞数',
+                hideOtherPostReplies: '隐藏他人帖子下的回复',
                 hideFollowerCount: '隐藏粉丝数',
                 showOwnFollowerCountOnly: '└ 仅显示自己的粉丝数',
                 hideFollowerLink: '└ 同时隐藏列表链接',
@@ -4121,12 +4079,14 @@
                 viewerPostAction: '關閉媒體檢視器',
                 enableMediaThumbnailShortcut: '媒體分頁內快速操作',
                 mediaThumbnailShortcutNote: '【D＋點擊縮圖】：開啟貼文詳情',
-                showOwnReactionCountsOnly: '僅在自己的貼文顯示互動數',
+                hideReactionCounts: '隱藏貼文互動數',
+                showOwnReactionCountsOnly: '└ 僅在自己的貼文顯示互動數',
                 reactionCountExceptions: '└ 不隱藏的例外帳號',
                 register: '新增',
                 exceptionTitle: '例外帳號',
                 accountId: '帳號 ID',
-                showFullLikeCounts: '數據分析：顯示完整按讚數',
+                showFullLikeCounts: '顯示完整轉發和按讚數',
+                hideOtherPostReplies: '隱藏他人貼文下的回覆',
                 hideFollowerCount: '隱藏追蹤者人數',
                 showOwnFollowerCountOnly: '└ 僅顯示自己的追蹤者人數',
                 hideFollowerLink: '└ 同時隱藏列表連結',
@@ -4150,10 +4110,7 @@
         );
         if (exceptionPopup) exceptionPopup.remove();
         if (!commit && settingsPreview) {
-            settings.showOwnReactionCountsOnly =
-                settingsPreview.showOwnReactionCountsOnly;
-            settings.showFullLikeCounts =
-                settingsPreview.showFullLikeCounts;
+            Object.assign(settings, settingsPreview);
             scanArticles();
         }
         settingsPreview = null;
@@ -4406,14 +4363,11 @@
             settings = normalizeSettings(settings);
             const persisted = Object.assign({}, settings);
             if (settingsPreview) {
-                persisted.showOwnReactionCountsOnly =
-                    settingsPreview.showOwnReactionCountsOnly;
-                persisted.showFullLikeCounts =
-                    settingsPreview.showFullLikeCounts;
+                Object.assign(persisted, settingsPreview);
             }
             saveSettings(persisted);
             popup.remove();
-            applyOwnReactionCountVisibility();
+            scanArticles();
         });
         actions.append(save, cancel);
         popup.append(title, inputRow, list, actions);
@@ -4439,6 +4393,8 @@
         }
 
         settingsPreview = {
+            hideOtherPostReplies: settings.hideOtherPostReplies,
+            hideReactionCounts: settings.hideReactionCounts,
             showOwnReactionCountsOnly: settings.showOwnReactionCountsOnly,
             showFullLikeCounts: settings.showFullLikeCounts
         };
@@ -4546,15 +4502,26 @@
             text.showFullLikeCounts,
             'showFullLikeCounts'
         );
+        const hideReactionCounts = checkboxRow(
+            text.hideReactionCounts, 'hideReactionCounts'
+        );
+        hideReactionCounts.parentElement.style.minHeight = '30px';
         const showOwnReactionCountsOnly = checkboxRow(
             text.showOwnReactionCountsOnly,
-            'showOwnReactionCountsOnly'
+            'showOwnReactionCountsOnly', true
         );
         showOwnReactionCountsOnly.parentElement.querySelector(
             'span'
         ).title = '(Shortcut: D + F)';
 
+        function refreshReactionCountDependency() {
+            showOwnReactionCountsOnly.disabled = !hideReactionCounts.checked;
+            showOwnReactionCountsOnly.parentElement.style.opacity = hideReactionCounts.checked ? '1' : '.45';
+        }
+
         function applySettingsPreview() {
+            settings.hideReactionCounts = hideReactionCounts.checked ? 'O' : 'X';
+            refreshReactionCountDependency();
             settings.showFullLikeCounts =
                 showFullLikeCounts.checked ? 'O' : 'X';
             settings.showOwnReactionCountsOnly =
@@ -4562,6 +4529,8 @@
             scanArticles();
         }
 
+        refreshReactionCountDependency();
+        hideReactionCounts.addEventListener('change', applySettingsPreview);
         showFullLikeCounts.addEventListener('change', applySettingsPreview);
         showOwnReactionCountsOnly.addEventListener(
             'change',
@@ -4570,9 +4539,11 @@
 
         const exceptionRow = document.createElement('div');
         exceptionRow.style.cssText =
-            'min-height:23px;margin-top:-2px;display:flex;align-items:center;' +
+            'min-height:23px;margin-top:-4px;display:flex;align-items:center;' +
             'justify-content:space-between;gap:10px;padding-left:14px';
-        showOwnReactionCountsOnly.parentElement.style.minHeight = '30px';
+        showOwnReactionCountsOnly.parentElement.style.minHeight = '22px';
+        showOwnReactionCountsOnly.parentElement.style.marginTop = '-4px';
+        showOwnReactionCountsOnly.parentElement.querySelector('span').style.fontSize = '12px';
         const exceptionLabel = document.createElement('span');
         exceptionLabel.textContent = text.reactionCountExceptions;
         exceptionLabel.style.cssText = 'font-size:12px;font-weight:400';
@@ -4608,6 +4579,13 @@
         privacySeparator.style.cssText =
             `height:1px;margin:9px 0 2px;background:${base.border};opacity:.85;`;
         popup.appendChild(privacySeparator);
+
+        const hideOtherPostReplies = checkboxRow(text.hideOtherPostReplies, 'hideOtherPostReplies');
+        hideOtherPostReplies.parentElement.querySelector('span').title = '(Shortcut: D + H)';
+        hideOtherPostReplies.addEventListener('change', function () {
+            settings.hideOtherPostReplies = hideOtherPostReplies.checked ? 'O' : 'X';
+            applyOtherPostReplyVisibility();
+        });
 
         const followerCount = checkboxRow(text.hideFollowerCount, 'hideFollowerCount');
         followerCount.parentElement.querySelector('span').title = '(Shortcut: D + G)';
@@ -5391,11 +5369,76 @@
         setReactionFollowersOnly(false);
     }
 
+    const conversationBoundaries = new WeakMap();
+    let clippedConversation = null;
+
+    function applyOtherPostReplyVisibility(early = false) {
+        const enabled = isEnabled(settings.hideOtherPostReplies);
+        if (early && !enabled && !clippedConversation) return;
+        const status = location.pathname.match(/^\/([a-z0-9_]{1,15})\/status\/(\d+)\/?$/i);
+        let list = null;
+        if (status) {
+            const timelineId = 'urt:conversation:' + status[2];
+            const selector = 'main [data-cpft-timeline="' + timelineId + '"] > ul';
+            list = document.querySelector(selector);
+            if (!list && early && enabled) {
+                discoverModernTimelines(timelineId);
+                list = document.querySelector(selector);
+            }
+        }
+        const viewer = list && detectMobileLoginUsername();
+        const otherPost = viewer && status[1].toLowerCase() !== viewer.toLowerCase();
+        const hide = otherPost && enabled;
+        if (clippedConversation && (!hide || clippedConversation !== list)) {
+            clippedConversation.removeAttribute('data-x-extras-replies-clipped');
+            clippedConversation.style.removeProperty('--x-extras-conversation-end');
+            for (const row of clippedConversation.children) row.removeAttribute('data-x-extras-reply-row');
+            clippedConversation = null;
+        }
+        if (!otherPost) return;
+
+        const rows = list.querySelectorAll(':scope > li[data-index]');
+        const focused = Array.from(rows).find(row =>
+            Array.from(row.querySelectorAll('article[data-testid="tweet"]')).some(article =>
+                !article.closest('[data-slot="embedded-tweet-frame"]') &&
+                getPostInfo(article)?.statusId === status[2]
+            )
+        );
+        let boundary = conversationBoundaries.get(list);
+        if (focused) {
+            const bottom = focused.getBoundingClientRect().bottom - list.getBoundingClientRect().top;
+            if (bottom > 0) {
+                boundary = {statusId: status[2], index: Number(focused.dataset.index), bottom};
+                conversationBoundaries.set(list, boundary);
+            }
+        }
+        if (!hide || boundary?.statusId !== status[2]) return;
+
+        if (!document.getElementById('x-extras-conversation-style')) {
+            const style = document.createElement('style');
+            style.id = 'x-extras-conversation-style';
+            style.textContent = '[data-x-extras-replies-clipped]{max-height:var(--x-extras-conversation-end)!important;overflow:clip!important}' +
+                '[data-x-extras-replies-clipped] > [data-x-extras-reply-row]{visibility:hidden!important;pointer-events:none!important}';
+            (document.head || document.documentElement).appendChild(style);
+        }
+        const height = Math.ceil(boundary.bottom) + 'px';
+        if (list.style.getPropertyValue('--x-extras-conversation-end') !== height) {
+            list.style.setProperty('--x-extras-conversation-end', height);
+        }
+        for (const row of rows) {
+            row.toggleAttribute('data-x-extras-reply-row', Number(row.dataset.index) > boundary.index);
+        }
+        list.toggleAttribute('data-x-extras-replies-clipped', true);
+        clippedConversation = list;
+    }
+
     function scanArticles() {
         applyDmRecommendationVisibility();
         applyModernXStructure();
         applyNewXUiCompatibility();
+        applyOtherPostReplyVisibility();
         for (const article of document.querySelectorAll('article')) {
+            if (article.closest('[data-x-extras-reply-row]')) continue;
             try {
                 addButtonsToArticle(article);
             } catch (e) {
@@ -5407,9 +5450,9 @@
         applyDetailedPostLikeCounts();
         refreshFullMetricNumbers();
         ensureViewerPostButton();
-        applyOwnReactionCountVisibility();
         refreshReactionCountDisplays();
         refreshModernTimelineQuoteCounts();
+        applyOwnReactionCountVisibility();
         refreshModernReactionUsers();
         applyReactionFollowersOnly();
         scanRetweetMenus();
@@ -5442,6 +5485,8 @@
     }
 
     const observer = new MutationObserver(function (records) {
+        applyOtherPostReplyVisibility(true);
+        if (!records.some(record => record.type === 'childList')) return;
         const customPopup = document.querySelector(
             '.x-extras-settings-popup'
         );
@@ -5452,10 +5497,7 @@
         // ============================================================
         if (customPopup && defaultAllPopup) closeSettingsPopup();
         if (!customPopup && settingsPreview) {
-            settings.showOwnReactionCountsOnly =
-                settingsPreview.showOwnReactionCountsOnly;
-            settings.showFullLikeCounts =
-                settingsPreview.showFullLikeCounts;
+            Object.assign(settings, settingsPreview);
             settingsPreview = null;
         }
 
@@ -5485,7 +5527,9 @@
 
     observer.observe(document.documentElement, {
         childList: true,
-        subtree: true
+        subtree: true,
+        attributes: true,
+        attributeFilter: ['data-href', 'data-index']
     });
 
     scanArticles();
