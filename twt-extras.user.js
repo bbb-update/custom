@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         X - Custom Extras
 // @namespace    x-custom-extras.personal
-// @version      2.0.18
+// @version      2.0.20
 // @description  Personal X extras, direct post buttons, and profile cleanup
 // @match        https://x.com/*
 // @match        https://twitter.com/*
@@ -47,13 +47,37 @@
     }
 
     /* Twemoji graphics: Twitter, Inc. and contributors, CC-BY 4.0. https://github.com/twitter/twemoji */
+    /* Additional Twemoji graphics: jdecked/twemoji contributors, CC BY 4.0. https://github.com/jdecked/twemoji */
+    const additionalTwemoji = {
+        "1fae9": "data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20viewBox%3D%220%200%2036%2036%22%3E%3Cpath%20fill%3D%22%23ffcc4d%22%20d%3D%22M36%2018A18%2018%200%201%201%2018%200a18%2018%200%200%201%2018%2018%22%2F%3E%3Cpath%20fill%3D%22%23f4900c%22%20d%3D%22M5.71%2016.82a3%203%200%200%200-.3%203.18s0%20.05%200%20.07a5.72%205.72%200%200%200%209.05%201.72l.07-.07a6.76%206.76%200%200%200%201.92-4.8zm24.58%200H19.51a6.76%206.76%200%200%200%201.92%204.8.46.46%200%200%200%20.07.07%205.72%205.72%200%200%200%209-1.72v-.07a3%203%200%200%200-.21-3.08%22%2F%3E%3Cpath%20fill%3D%22%23664500%22%20d%3D%22M6.22%2012.84a1%201%200%200%201-.51-.37%201%201%200%200%201%20.23-1.4%2010.43%2010.43%200%200%201%208.75-1.86%201%201%200%201%201-.59%201.91%208.41%208.41%200%200%200-7%201.57%201%201%200%200%201-.88.15z%22%2F%3E%3Cpath%20fill%3D%22%23fff%22%20d%3D%22m14.88%2014.89-7.72.58a1.54%201.54%200%200%200-1.3%202.19%205.72%205.72%200%200%200%2010.63-.8%201.55%201.55%200%200%200-1.61-1.97z%22%2F%3E%3Cpath%20fill%3D%22%23664500%22%20d%3D%22M11.65%2018.7c1.38%200%202.5-1.57%202.5-3.5v-.25l-5%20.37c.06%201.87%201.15%203.38%202.5%203.38M21%2027a1%201%200%200%201-.3%200%208.68%208.68%200%200%200-5.38%200%201%201%200%201%201-.62-2%2010.63%2010.63%200%200%201%206.6%200%201%201%200%200%201%20.64%201.26A1%201%200%200%201%2021%2027m7.89-14.31a8.39%208.39%200%200%200-7-1.57%201%201%200%200%201-.59-1.91%2010.43%2010.43%200%200%201%208.75%201.86%201%201%200%200%201%20.23%201.4%201%201%200%200%201-.51.37%201%201%200%200%201-.88-.15z%22%2F%3E%3Cpath%20fill%3D%22%23fff%22%20d%3D%22m21.12%2014.89%207.72.58a1.54%201.54%200%200%201%201.3%202.19%205.72%205.72%200%200%201-10.63-.8%201.55%201.55%200%200%201%201.61-1.97z%22%2F%3E%3Cpath%20fill%3D%22%23664500%22%20d%3D%22M24.35%2018.7c-1.38%200-2.5-1.57-2.5-3.5v-.25l5%20.37c-.06%201.87-1.15%203.38-2.5%203.38%22%2F%3E%3C%2Fsvg%3E",
+        "1faea": "https://raw.githubusercontent.com/jdecked/twemoji/main/assets/svg/1faea.svg"
+    };
     const twemojiMirrors=new Map();
     const twemojiSegmenter=typeof Intl.Segmenter==='function' ? new Intl.Segmenter(undefined,{granularity:'grapheme'}) : null;
-    let twemojiPending=false;
+    let twemojiPending = false;
+    let twemojiObserver = null;
+    let dmTwemojiRoots = [];
+    function isTwemojiChat() {return /^\/i\/chat(?:\/|$)/.test(location.pathname);}
+    function setDmTwemojiRoots(roots) {
+        const main = isTwemojiChat() && document.querySelector("main");
+        const current = main ? [main] : [];
+        if (main) for (const root of roots) {
+            let host = root.host;
+            while (host && !main.contains(host)) host = host.getRootNode()?.host;
+            if (host) current.push(root);
+        }
+        if (current.length === dmTwemojiRoots.length && current.every((root,i)=>root===dmTwemojiRoots[i])) return;
+        dmTwemojiRoots = current;
+        scheduleNativeTwemoji();
+    }
+    function isTwemojiPart(part) {
+        return /^[\u{1FAE9}\u{1FAEA}]\uFE0F?$/u.test(part) ||
+            (/[\p{Emoji_Presentation}\uFE0F\u20E3]/u.test(part) && /[\p{Extended_Pictographic}\p{Regional_Indicator}\u20E3]/u.test(part));
+    }
     function twemojiParts(text) {
-        if (!twemojiSegmenter || !/[\p{Extended_Pictographic}\p{Regional_Indicator}\u20E3]/u.test(text)) return null;
+        if (!twemojiSegmenter || !/[\p{Extended_Pictographic}\p{Regional_Indicator}\u20E3\u{1FAE9}\u{1FAEA}]/u.test(text)) return null;
         const parts=[...twemojiSegmenter.segment(text)].map(item=>item.segment);
-        return parts.some(part=>/[\p{Emoji_Presentation}\uFE0F\u20E3]/u.test(part) && /[\p{Extended_Pictographic}\p{Regional_Indicator}\u20E3]/u.test(part)) ? parts : null;
+        return parts.some(isTwemojiPart) ? parts : null;
     }
     function renderTwemojiText(textNode,parts) {
         let mirror=twemojiMirrors.get(textNode);
@@ -61,36 +85,60 @@
         mirror.__xTwemojiText=textNode.data;
         const fragment=document.createDocumentFragment();
         for (const part of parts) {
-            if (!/[\p{Emoji_Presentation}\uFE0F\u20E3]/u.test(part) || !/[\p{Extended_Pictographic}\p{Regional_Indicator}\u20E3]/u.test(part)) {fragment.appendChild(document.createTextNode(part));continue;}
+            if (!isTwemojiPart(part)) {fragment.appendChild(document.createTextNode(part));continue;}
             const sequence=part.includes('\u200d') ? part : part.replace(/\uFE0F/g,'');
             const code=[...sequence].map(char=>char.codePointAt(0).toString(16)).join('-');
-            const image=document.createElement('img');image.alt=part;image.draggable=false;image.className='x-restored-twemoji';image.src='https://abs.twimg.com/emoji/v2/svg/'+code+'.svg';
+            const image=document.createElement('img');image.alt=part;image.draggable=false;image.className='x-restored-twemoji';image.src=additionalTwemoji[code] || 'https://abs.twimg.com/emoji/v2/svg/'+code+'.svg';
             image.style.cssText='width:1em;height:1em;display:inline-block;vertical-align:-0.12em;margin:0 .02em;object-fit:contain;pointer-events:none';
             image.addEventListener('error',()=>image.replaceWith(document.createTextNode(part)),{once:true});fragment.appendChild(image);
         }
         mirror.replaceChildren(fragment);textNode.data='';
     }
     function refreshNativeTwemoji() {
-        if (!document.body || !twemojiSegmenter || !isNewXUi()) return;
+        if (!document.body || !twemojiSegmenter || (!isNewXUi() && !isTwemojiChat())) return;
         for (const [node,mirror] of twemojiMirrors) {
             if (!node.isConnected || mirror.parentNode!==node.parentNode) {if (node.isConnected && !node.data) node.data=mirror.__xTwemojiText || '';mirror.remove();twemojiMirrors.delete(node);continue;}
             if (node.data) {const parts=twemojiParts(node.data);if (parts) renderTwemojiText(node,parts);else {mirror.remove();twemojiMirrors.delete(node);}}
         }
-        const walker=document.createTreeWalker(document.body,NodeFilter.SHOW_TEXT,{acceptNode(node){
-            if (!node.data || !node.parentElement || node.parentElement.closest('script,style,textarea,input,select,svg,[contenteditable="true"],[data-x-twemoji-mirror],#xnrf-account-settings,.x-extras-settings-popup,.x-default-settings-popup')) return NodeFilter.FILTER_REJECT;
-            return twemojiParts(node.data) ? NodeFilter.FILTER_ACCEPT : NodeFilter.FILTER_REJECT;
-        }});
-        const nodes=[];while (walker.nextNode()) nodes.push(walker.currentNode);
+        const roots = isTwemojiChat() ? dmTwemojiRoots : [document.body];
+        const nodes = [];
+        for (const root of roots) {
+            const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT, {acceptNode(node) {
+                if (!node.data || !node.parentElement || node.parentElement.closest(
+                    'script,style,textarea,input,select,svg,[contenteditable]:not([contenteditable="false"]),[role="textbox"],[data-x-twemoji-mirror],#xnrf-account-settings,.x-extras-settings-popup,.x-default-settings-popup'
+                )) return NodeFilter.FILTER_REJECT;
+                return twemojiParts(node.data) ? NodeFilter.FILTER_ACCEPT : NodeFilter.FILTER_REJECT;
+            }});
+            while (walker.nextNode()) nodes.push(walker.currentNode);
+        }
         for (const node of nodes) if (node.isConnected) renderTwemojiText(node,twemojiParts(node.data));
     }
-    function initializeNativeTwemoji() {
-        const observer=new MutationObserver(records=>{
-            if (twemojiPending || !records.some(record=>!record.target?.parentElement?.closest?.('[data-x-twemoji-mirror]') && !record.target?.closest?.('[data-x-twemoji-mirror]'))) return;
-            twemojiPending=true;queueMicrotask(()=>{twemojiPending=false;observer.disconnect();try {refreshNativeTwemoji();} finally {observer.observe(document.documentElement,{childList:true,subtree:true,characterData:true});}});
+
+    function scheduleNativeTwemoji() {
+        if (!twemojiObserver || twemojiPending) return;
+        twemojiPending = true;
+        queueMicrotask(() => {
+            twemojiPending = false;
+            twemojiObserver.disconnect();
+            try {refreshNativeTwemoji();}
+            finally {
+                const options = {childList:true,subtree:true,characterData:true};
+                twemojiObserver.observe(document.documentElement, options);
+                if (isTwemojiChat()) for (const root of dmTwemojiRoots) {
+                    if (root.host?.isConnected) twemojiObserver.observe(root, options);
+                }
+            }
         });
-        observer.observe(document.documentElement,{childList:true,subtree:true,characterData:true});
-        queueMicrotask(()=>{observer.disconnect();try {refreshNativeTwemoji();} finally {observer.observe(document.documentElement,{childList:true,subtree:true,characterData:true});}});
     }
+
+    function initializeNativeTwemoji() {
+        twemojiObserver = new MutationObserver(records => {
+            if (records.some(record => !record.target?.parentElement?.closest?.('[data-x-twemoji-mirror]') &&
+                !record.target?.closest?.('[data-x-twemoji-mirror]'))) scheduleNativeTwemoji();
+        });
+        scheduleNativeTwemoji();
+    }
+
     const fullMetricTexts=new Map();
     function fullMetricInteger(value) {
         const text=String(value || ''),match=text.match(/\d[\d,\u00a0 ]*/);if (!match) return null;
@@ -1094,6 +1142,8 @@
                 }
             }
         }
+
+        setDmTwemojiRoots(searchRoots);
 
         if (!shouldHide) {
             for (const root of searchRoots) {
