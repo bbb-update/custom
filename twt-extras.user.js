@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         X - Custom Extras
 // @namespace    x-custom-extras.personal
-// @version      2.0.16
+// @version      2.0.18
 // @description  Personal X extras, direct post buttons, and profile cleanup
 // @match        https://x.com/*
 // @match        https://twitter.com/*
@@ -5410,6 +5410,17 @@
         return null;
     }
 
+    function isConversationRecommendationRow(row) {
+        for (const heading of row.querySelectorAll('h2, [role="heading"]')) {
+            if (heading.closest('article, [data-navigation-stop]')) continue;
+            if (/^(?:もっと見つける|discover more|더 찾아보기|더 알아보기|查看更多|探索更多)$/i.test(heading.textContent.trim())) return true;
+        }
+        return Boolean(modernXProps(row, props => {
+            const entry = props.entry || props.item;
+            return /^(?:tweetdetailrelatedtweets|tweetdetailrecommendations)(?:-|$)/i.test(entry?.entry_id || entry?.entryId || '') || null;
+        }, 25));
+    }
+
     function applyOtherPostReplyVisibility(early = false) {
         const enabled = isEnabled(settings.hideOtherPostReplies);
         if (early && !enabled && !filteredConversation && !departingConversations.size) return;
@@ -5437,6 +5448,7 @@
             else clearConversationReplyFilter(departing);
         }
         if (!viewer || (!enabled && conversationBoundaries.get(list)?.statusId === status[2])) return;
+        const viewerName = viewer.toLowerCase();
 
         let boundary = conversationBoundaries.get(list);
         const authors = new Map();
@@ -5452,7 +5464,7 @@
                 });
             const offset = row.style.transform.match(/translateY\((-?[\d.]+)px\)/)?.[1];
             const index = modern ? Number(row.dataset.index) : Number(offset ?? position);
-            return {row, index, posts};
+            return {row, index, posts, recommended:isConversationRecommendationRow(row)};
         });
         const focused = rows.find(({posts}) => posts.some(({info}) => info?.statusId === status[2]));
         const focalAuthor = authors.get(status[2]);
@@ -5460,7 +5472,7 @@
             boundary = {statusId: status[2], index: focused.index, author: focalAuthor};
             conversationBoundaries.set(list, boundary);
         }
-        if (!enabled || boundary?.statusId !== status[2] || boundary.author === viewer.toLowerCase()) {
+        if (!enabled || boundary?.statusId !== status[2] || boundary.author === viewerName) {
             if (filteredConversation === list) {
                 clearConversationReplyFilter(list);
                 filteredConversation = null;
@@ -5483,14 +5495,20 @@
         const hiddenCells = new Set();
         let previousPostRowHidden = false;
         let hasHiddenReplies = false;
-        for (const {row, index, posts} of rows) {
+        for (const {row, index, posts, recommended} of rows) {
+            if (recommended) {
+                row.removeAttribute('data-x-extras-reply-row');
+                previousPostRowHidden = false;
+                continue;
+            }
             const focalPosition = index === boundary.index
                 ? posts.findIndex(({info}) => info?.statusId === status[2]) : -1;
-            const replies = posts.filter(({article, info}, position) =>
-                info && (index > boundary.index || (focalPosition >= 0 && position > focalPosition)) &&
-                (info.username.toLowerCase() !== boundary.author ||
-                    firstConversationReplyTarget(article, info.statusId, authors) !== boundary.author)
-            );
+            const replies = posts.filter(({article, info}, position) => {
+                if (!info || !(index > boundary.index || (focalPosition >= 0 && position > focalPosition))) return false;
+                const author = info.username.toLowerCase();
+                if (author === viewerName) return false;
+                return author !== boundary.author || firstConversationReplyTarget(article, info.statusId, authors) !== boundary.author;
+            });
             const hiddenPostRow = replies.length > 0 && replies.length === posts.length;
             const orphanedControl = posts.length === 0 && previousPostRowHidden &&
                 Array.from(row.querySelectorAll('button, [role="button"], a')).some(control =>
