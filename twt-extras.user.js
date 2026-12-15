@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         X - Custom Extras
 // @namespace    x-custom-extras.personal
-// @version      2.0.20
+// @version      2.0.21
 // @description  Personal X extras, direct post buttons, and profile cleanup
 // @match        https://x.com/*
 // @match        https://twitter.com/*
@@ -5446,13 +5446,26 @@
         if (list.tagName === 'UL') updateNativeRowSizes(list, null, hiddenReplyRowSelector);
     }
 
+    function legacyConversationPostInfo(article, statusId) {
+        const info = getPostInfo(article);
+        if (info?.statusId === statusId) return info;
+        const username = modernXProps(article, props => {
+            const name = props.userName?.props;
+            return String(name?.tweetId || '') === statusId ? name.userData?.screenName : null;
+        }, 45);
+        if (/^[a-z0-9_]{1,15}$/i.test(username || '')) {
+            return {username, statusId, basePath:'/' + username + '/status/' + statusId};
+        }
+        return info;
+    }
+
     function findLegacyReplyList(statusId) {
         if (filteredConversation?.isConnected && filteredConversation.tagName !== 'UL' &&
             conversationBoundaries.get(filteredConversation)?.statusId === statusId) return filteredConversation;
         for (const article of document.querySelectorAll(
             'main [data-testid="primaryColumn"] section[role="region"] article[data-testid="tweet"]'
         )) {
-            if (!isModernPostArticle(article) || getPostInfo(article)?.statusId !== statusId) continue;
+            if (article.parentElement.closest('article[data-testid="tweet"]') || legacyConversationPostInfo(article, statusId)?.statusId !== statusId) continue;
             const row = article.closest('[data-testid="cellInnerDiv"]');
             const list = row?.parentElement;
             if (row?.style.position === 'absolute' && list?.style.position === 'relative') return list;
@@ -5506,9 +5519,9 @@
         const rowSelector = modern ? ':scope > li[data-index]' : ':scope > [data-testid="cellInnerDiv"]';
         const rows = Array.from(list.querySelectorAll(rowSelector), (row, position) => {
             const posts = Array.from(row.querySelectorAll('article[data-testid="tweet"]'))
-                .filter(isModernPostArticle)
+                .filter(article => modern ? isModernPostArticle(article) : !article.parentElement.closest('article[data-testid="tweet"]'))
                 .map(article => {
-                    const info = getPostInfo(article);
+                    const info = modern ? getPostInfo(article) : legacyConversationPostInfo(article, status[2]);
                     if (info) authors.set(info.statusId, info.username.toLowerCase());
                     return {article, info};
                 });
