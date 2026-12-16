@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         X - Custom Extras
 // @namespace    x-custom-extras.personal
-// @version      2.0.21
+// @version      2.0.22
 // @description  Personal X extras, direct post buttons, and profile cleanup
 // @match        https://x.com/*
 // @match        https://twitter.com/*
@@ -1037,6 +1037,9 @@
     refreshEarlyCleanupFlags();
     const newUiCleanupStyle = document.createElement('style');
     newUiCleanupStyle.textContent = `
+        html.x-custom-hide-extras main :is([data-cpft-timeline^="urt:profile:"],[data-cpft-timeline^="urt:profile-"]) > ul > li[data-key^="who-to-follow-"] > :not(template) {
+            display:none!important;
+        }
         html.x-custom-hide-extras [role="status"]:has(> div p):has(a[href*="/i/premium_sign_up"]):has(use[href="#icon-verified-premium-color"],svg[data-icon="icon-verified-premium-color"]) {
             display:none!important;
         }
